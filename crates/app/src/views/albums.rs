@@ -535,7 +535,8 @@ mod tests {
     }
 
     /// "Editing rewrites the songs' tags": the genre reaches the file and the
-    /// one unwritable file is reported; an emptied year is cleared.
+    /// one unwritable file is reported; an emptied year is cleared and an
+    /// empty artist selection keeps the album's artists.
     #[gpui_kit::test]
     async fn edit_rewrites_tags_and_reports_failures(cx: &mut TestAppContext) {
         let app = TestApp::open_with(cx, seed);
@@ -544,6 +545,23 @@ mod tests {
         wait_dialog(cx, &app, true).await;
         set_input(cx, &app, "genre", "Jazz");
         set_input(cx, &app, "year", "");
+        // Removing every artist keeps the album's existing artists.
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.within("artists").click(("chip-x", 0usize), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .within("artists")
+                    .try_find(("chip-x", 0usize))
+                    .is_none()
+            );
+        })
+        .unwrap();
         click(cx, &app, "dialog", "submit");
         wait_dialog(cx, &app, false).await;
         wait_toast(cx, &app).await; // "Could not write tags to 1 song"
