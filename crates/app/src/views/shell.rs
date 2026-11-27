@@ -6,7 +6,6 @@
 
 use gpui_kit::component::{
     ActiveTheme as _, Theme, ThemeMode, h_flex,
-    scroll::ScrollableElement as _,
     sidebar::{
         Sidebar, SidebarCollapsible, SidebarGroup, SidebarMenu, SidebarMenuItem,
         SidebarToggleButton,
@@ -191,12 +190,14 @@ impl Render for Shell {
             .child(self.render_sidebar(cx))
             .child(
                 v_flex().flex_1().min_w_0().h_full().child(header).child(
-                    div()
+                    // Bounded: each view fills it and scrolls itself, so a
+                    // DataTable gets the fixed-height parent it needs.
+                    v_flex()
                         .id("section")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scrollbar()
-                        .child(v_flex().p_4().gap_4().child(self.render_section())),
+                        .p_4()
+                        .child(self.render_section()),
                 ),
             )
     }

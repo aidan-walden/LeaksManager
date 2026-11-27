@@ -214,4 +214,86 @@ mod tests {
         );
         assert_eq!(FileKind::Any.filter(&paths).len(), 4);
     }
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, ExternalPaths, FileDropEvent, IntoElement,
+        ParentElement as _, PlatformInput, Render, Styled as _, TestAppContext, Window, div, px,
+    };
+
+    use super::DropZone;
+    use crate::test_support::TestApp;
+
+    struct Holder {
+        received: Vec<Vec<PathBuf>>,
+    }
+
+    impl Render for Holder {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let this = cx.entity();
+            div().size_full().child(
+                DropZone::new("drop", FileKind::Image)
+                    .single()
+                    .size(px(200.))
+                    .on_files(move |paths, _, cx| {
+                        this.update(cx, |h, _| h.received.push(paths));
+                    })
+                    .child("Drop here"),
+            )
+        }
+    }
+
+    fn drop_paths(cx: &mut TestAppContext, app: &TestApp, paths: Vec<PathBuf>) {
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let position = window.find("drop").bounds().center();
+            let paths = ExternalPaths(paths.into());
+            window.dispatch_event(
+                PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// A simulated drop delivers only accepted paths (one, with `single`),
+    /// and a drop with nothing accepted does not call back.
+    #[gpui_kit::test]
+    fn simulated_drop_delivers_filtered_paths(cx: &mut TestAppContext) {
+        let app = TestApp::open(cx);
+        let holder: Entity<Holder> = cx
+            .update_window(app.window.into(), |_, window, cx| {
+                let holder = cx.new(|_| Holder { received: vec![] });
+                let child = holder.clone();
+                use gpui_kit::component::WindowExt as _;
+                window.open_dialog(cx, move |dialog, _, _| dialog.child(child.clone()));
+                holder
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        drop_paths(
+            cx,
+            &app,
+            vec![
+                PathBuf::from("/x/notes.txt"),
+                PathBuf::from("/x/a.png"),
+                PathBuf::from("/x/b.jpg"),
+            ],
+        );
+        drop_paths(cx, &app, vec![PathBuf::from("/x/song.mp3")]);
+        assert_eq!(
+            holder.read_with(cx, |h, _| h.received.clone()),
+            [vec![PathBuf::from("/x/a.png")]]
+        );
+    }
 }

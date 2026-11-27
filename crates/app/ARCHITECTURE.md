@@ -29,13 +29,14 @@ cargo test -p leaks-manager                                  # unit + headless w
 | `views/producers.rs` | `ProducersView` (placeholder) | 7.7 |
 | `views/sync_card.rs` | `SyncCard` (placeholder, sidebar footer) + `sync_state.rs` | 7.10 |
 | `dialogs/settings.rs` | `open_settings_dialog` (stub; the sidebar already calls it) | 6.4 |
-| `dialogs/{song,album,artist,producer}.rs` | empty | 7.4, 7.5, 7.6, 7.7 |
+| `dialogs/song.rs` | `open_song_dialog(state, song, window, cx)` (stub; the Songs row menu calls it) | 7.4 |
+| `dialogs/{album,artist,producer}.rs` | empty (opened from their own views) | 7.5, 7.6, 7.7 |
 | `dialogs/{artwork_choice,artist_mapping}.rs` | empty | 7.9 |
 | `importer.rs` | `start_import` (stub; views call it with dropped audio paths) + `import_flow.rs`, `artist_mapping.rs` | 7.9 |
 | `paging.rs` | `clamp_songs_page` (used by `LibraryState`) | done |
 | `test_support.rs` | `TestApp::open(cx)` / `open_with(cx, seed)`: real shell over a temp `Library`. | foundation |
 
-Every `mod` line exists already; later tasks only edit their own files. Keep the stub signatures (constructors, `open_settings_dialog`, `start_import`); add fields and private helpers freely. `main.rs` carries `#![allow(dead_code)]` while the stubs are unused; remove it once every view is in.
+Every `mod` line exists already; later tasks only edit their own files. Keep the stub signatures (constructors, `open_settings_dialog`, `open_song_dialog`, `start_import`); add fields and private helpers freely. `main.rs` carries `#![allow(dead_code)]` while the stubs are unused; remove it once every view is in.
 
 ## Core facade
 
@@ -63,6 +64,8 @@ let songs = state.page_songs();    // current songs page; state.page() (0-based)
 
 `LibraryState::reload` reads on the background executor and keeps the current page (clamped). You rarely call it yourself: `run_action` does.
 
+Layout: the shell gives each section view a bounded box (below the header, inside 16 px padding) and does not scroll it. Make your view's root `.size_full()` and scroll inside it (`div().id(..).overflow_y_scrollbar()`); a `DataTable` can take `flex_1()` of that box directly.
+
 ## Running an action
 
 ```rust
@@ -72,7 +75,21 @@ let task = run_action(&self.state, names::DELETE_SONG, window, cx, move |lib| li
 task.detach(); // the work, the toast and the reload happen even if you drop or detach the task
 ```
 
-On error it shows the toast `"<ActionName>: <message>"` (the Svelte app's `RuntimeErrorNotifier` text, e.g. `"DeleteSong: song 9 not found"`). It always reloads the snapshot, then resolves the task with `leaks_core::Result<T>`. Use the `names::*` constants; they are the old IPC names. For a chained action (save, then write tags, then `"Could not write tags to N songs"`), await the first task in `cx.spawn_in(window, async move |this, cx| ..)` and start the next from `this.update_in(cx, |_, window, cx| run_action(..))`.
+On error it shows the toast `"<ActionName>: <message>"` (the Svelte app's `RuntimeErrorNotifier` text, e.g. `"DeleteSong: song 9 not found"`). It always reloads the snapshot, then resolves the task with `leaks_core::Result<T>`. Use the `names::*` constants; they are the old IPC names. A chained action (save, then write tags, then `"Could not write tags to N songs"`), as compiled in `form_dialog.rs`'s tests:
+
+```rust
+let save = run_action(&state, names::UPDATE_SONG, window, cx, move |lib| lib.update_song(&input));
+let chained = cx.spawn_in(window, async move |_, cx| -> gpui_kit::Result<()> {
+    save.await?;                                             // core error → anyhow via `?`
+    let write = cx.update(|window, cx| {
+        run_action(&state, names::WRITE_SONG_METADATA, window, cx, move |lib| lib.write_song_metadata(id))
+    })?;
+    write.await?;
+    // for BatchResult writes: if batch.songs_failed > 0 { cx.update(|w, cx| toast_error(w, cx, format!("Could not write tags to {} songs", batch.songs_failed)))?; }
+    Ok(())
+});
+// in a FormDialog: Submit::run(chained); elsewhere: chained.detach();
+```
 
 `run_query(&state, cx, |lib| lib.apple_music_is_running())` runs a read with no toast and no reload.
 
@@ -96,7 +113,7 @@ impl FormFields for ArtistForm {
         // Submit::Done closes without a core call ("skip when unchanged")
         Submit::run(run_action(&self.state, names::CREATE_ARTIST, window, cx, move |lib| {
             lib.create_artist(&CreateArtistInput { name, ..Default::default() })
-        }))                                                  // or Submit::run(async move { ..several awaits.. })
+        }))                                                  // or Submit::run(chained task), any Result<_, impl Display>
     }
 }
 
@@ -132,7 +149,7 @@ self.album.read(cx).value(cx)          // Option<String>, free text allowed
 // events: cx.subscribe(&self.album, |this, _, SingleSelectEvent::Change(v), cx| ..) and MultiSelectEvent::Change(ids)
 ```
 
-Use a distinct id per select in one form. Chip buttons are `("chip-x", position)` inside it. `SingleSelect::albums` lists the non-single albums. A value that is not among the options (a single's album name) still shows and stays selected.
+Use a distinct id per select in one form. Chip buttons are `("chip-x", position)` inside it. `SingleSelect::albums` lists the non-single albums. A value that is not among the options (a single's album name) still shows and stays selected. The single-select's × button (id `"clean"`) clears it to `None`. The kit keeps the last search text when its popup reopens.
 
 ## Images
 

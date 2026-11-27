@@ -12,7 +12,9 @@
 //! Typing text that matches no option offers it as the first row
 //! (`Create “…”`); picking it selects the typed text. A value that is not
 //! among the options (a single's album name, a programmatic set) is shown and
-//! offered as an option too. Subscribe to [`SingleSelectEvent`] for changes.
+//! offered as an option too. The × button clears it (`value()` becomes `None`,
+//! as emptying the Svelte album field did). Subscribe to [`SingleSelectEvent`]
+//! for changes.
 
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath,
@@ -297,6 +299,7 @@ impl RenderOnce for SingleSelectField {
             Combobox::new(&select.combo)
                 .placeholder(select.placeholder.clone())
                 .search_placeholder(select.search_placeholder.clone())
+                .cleanable(true)
                 .disabled(self.disabled)
                 .empty(move |_, cx| {
                     div()
@@ -443,5 +446,43 @@ mod tests {
             holder.read_with(cx, |h, _| h.events.clone()),
             [Some("Red Tape".into()), Some("Other".into()), None]
         );
+    }
+
+    /// The user clears the value with the × button, then picks an existing
+    /// option after free text (the stored row index changes meaning).
+    #[gpui_kit::test]
+    async fn clear_button_then_pick_existing_after_free_text(cx: &mut TestAppContext) {
+        let (app, holder) = open(cx, Some("Blue Tape")).await;
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.within("album").click("clean", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(value(cx, &holder), None);
+        assert_eq!(holder.read_with(cx, |h, _| h.events.clone()), [None]);
+
+        for text in ["Brand New", "Red Tape"] {
+            cx.update_window(app.window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.within("dialog").click("album", cx);
+                // The kit keeps the last search text when the popup reopens.
+                window.press("secondary-a", cx);
+                window.input(text, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(app.window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.press("enter", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            assert_eq!(value(cx, &holder).as_deref(), Some(text));
+        }
+        let selection_is_new = holder.read_with(cx, |h, cx| {
+            h.select.read(cx).combo.read(cx).selection()[0].1.is_new
+        });
+        assert!(!selection_is_new, "Red Tape is the existing option");
     }
 }

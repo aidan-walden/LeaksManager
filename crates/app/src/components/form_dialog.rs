@@ -54,14 +54,20 @@ pub enum Submit {
     /// dialog; `Err` keeps it open. The error must already have been shown
     /// (`run_action` does that); the dialog does not show it again. Build it
     /// with [`Submit::run`].
-    Run(Pin<Box<dyn Future<Output = leaks_core::Result<()>>>>),
+    Run(Pin<Box<dyn Future<Output = Result<(), String>>>>),
 }
 
 impl Submit {
-    /// Awaits a `run_action` task, or any future (e.g. an `async move` block
-    /// chaining several actions), discarding its success value.
-    pub fn run<T: 'static>(fut: impl Future<Output = leaks_core::Result<T>> + 'static) -> Self {
-        Submit::Run(Box::pin(async move { fut.await.map(|_| ()) }))
+    /// Awaits a `run_action` task, or any future returning a `Result` (e.g. a
+    /// `cx.spawn_in` task chaining several actions, which can return
+    /// `gpui_kit::Result<()>` and use `?` on both core and window errors),
+    /// discarding its success value.
+    pub fn run<T: 'static, E: std::fmt::Display + 'static>(
+        fut: impl Future<Output = Result<T, E>> + 'static,
+    ) -> Self {
+        Submit::Run(Box::pin(async move {
+            fut.await.map(|_| ()).map_err(|err| err.to_string())
+        }))
     }
 }
 
@@ -321,10 +327,10 @@ mod tests {
         AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
         ParentElement as _, Styled as _, TestAppContext, TestSupportExt as _, Window, div,
     };
-    use leaks_core::domain::models::CreateArtistInput;
+    use leaks_core::domain::models::{BatchResult, CreateArtistInput};
 
     use super::{FormDialog, FormDialogOptions, FormFields, Submit};
-    use crate::actions::{names, run_action};
+    use crate::actions::{names, run_action, toast_error};
     use crate::components::multi_select::{MultiSelect, MultiSelectField};
     use crate::state::LibraryState;
     use crate::test_support::TestApp;
@@ -352,6 +358,46 @@ mod tests {
                 }),
                 state,
             }
+        }
+    }
+
+    impl TestForm {
+        /// Save, then a tag write that reports failures, then a toast; the
+        /// pattern the song/album/producer dialogs use.
+        fn chained_submit(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<FormDialog<Self>>,
+        ) -> Submit {
+            let state = self.state.clone();
+            let save = run_action(&state, names::CREATE_ARTIST, window, cx, |lib| {
+                lib.create_artist(&CreateArtistInput {
+                    name: "chain".into(),
+                    ..Default::default()
+                })
+            });
+            Submit::run(
+                cx.spawn_in(window, async move |_, cx| -> gpui_kit::Result<()> {
+                    let artist = save.await?;
+                    let write = cx.update(|window, cx| {
+                        run_action(&state, names::WRITE_ALBUM_METADATA, window, cx, move |_| {
+                            let _ = artist.id;
+                            Ok(BatchResult { songs_failed: 2 })
+                        })
+                    })?;
+                    let batch = write.await?;
+                    if batch.songs_failed > 0 {
+                        cx.update(|window, cx| {
+                            toast_error(
+                                window,
+                                cx,
+                                format!("Could not write tags to {} songs", batch.songs_failed),
+                            )
+                        })?;
+                    }
+                    Ok(())
+                }),
+            )
         }
     }
 
@@ -389,6 +435,9 @@ mod tests {
             }
             if name == "same" {
                 return Submit::Done;
+            }
+            if name == "chain" {
+                return self.chained_submit(window, cx);
             }
             let fail = name.starts_with("fail");
             Submit::run(run_action(
@@ -634,5 +683,38 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(selected_ids(cx, &form), [1]);
+    }
+
+    #[gpui_kit::test]
+    async fn chained_submit_toasts_tag_failures_and_closes(cx: &mut TestAppContext) {
+        let app = TestApp::open(cx);
+        open_form(cx, &app).await;
+        type_name(cx, &app, "chain");
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.within("dialog").click("submit", cx);
+        })
+        .unwrap();
+        cx.wait_for(app.window.into(), Duration::from_secs(5), |window, cx| {
+            !window.has_active_dialog(cx) && window.try_find("notification").is_some()
+        })
+        .await;
+        assert_eq!(artist_names(cx, &app), ["chain"]);
+    }
+
+    #[gpui_kit::test]
+    async fn escape_dismisses_and_marks_the_dialog_closed(cx: &mut TestAppContext) {
+        let app = TestApp::open(cx);
+        let form = open_form(cx, &app).await;
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.within("dialog").click("name", cx);
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.wait_for(app.window.into(), Duration::from_secs(2), |window, cx| {
+            !window.has_active_dialog(cx)
+        })
+        .await;
+        assert!(form.read_with(cx, |f, _| f.closed), "on_close ran");
     }
 }

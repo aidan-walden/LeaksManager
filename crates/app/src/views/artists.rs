@@ -26,7 +26,10 @@ impl Render for ArtistsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let data = self.state.read(cx).data();
         let count = data.artists.len();
+        // The shell gives the view a bounded box: fill it and scroll inside
+        // (`.overflow_y_scrollbar()` on an element with an id).
         div()
+            .size_full()
             .id("artists-view")
             .test_support()
             .text_sm()
