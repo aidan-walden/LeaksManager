@@ -29,7 +29,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 - [x] 3.4 Port `songs.ts` CRUD and reads (create, full-state update, delete with file cleanup, paged list newest first, count, readable song with ordered artists and producers) with the CRUD tests from `songs.test.ts`; verify they pass
 - [x] 3.5 Port `producers.ts` (create, update with alias replacement, delete, list with aliases, alias uniqueness, pattern loading, `match_patterns` using an explicit ASCII word boundary) with `producers.test.ts`; verify they pass, including a test with a non-ASCII filename
 - [x] 3.6 Port `settings.ts` (lazy singleton row, partial update, Apple Music forced off away from macOS) and `initial-data.ts` (snapshot and unsynced check) with their tests; verify they pass
-- [ ] 3.7 Add the `Library` facade that owns the connection mutex and data directory and exposes one method per former IPC handler; verify with a test that drives create-artist, create-album, and snapshot through it
+- [x] 3.7 Add the `Library` facade that owns the connection mutex and data directory and exposes one method per former IPC handler; verify with a test that drives create-artist, create-album, and snapshot through it
 
 ## 4. Core: audio metadata
 
@@ -50,9 +50,9 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 
 ## 6. App: shell and state
 
-- [ ] 6.1 Implement startup (resolve data directory, open database, migrate, build `Library`, open the main window) and a fatal-error window for a dirty migration state; verify the app starts on a fresh directory and on a copy of an existing `local.db`
-- [ ] 6.2 Implement the `LibraryState` snapshot entity with `reload()` and the action helper that runs core calls on the background executor, reloads afterwards and shows a notification naming the action on error; verify with a headless test that a failing action produces a notification and still reloads
-- [ ] 6.3 Build the shell: collapsible sidebar with Library and Application groups, current-section highlight, header with sidebar toggle, system light and dark appearance; verify by switching sections and toggling the OS appearance
+- [x] 6.1 Implement startup (resolve data directory, open database, migrate, build `Library`, open the main window) and a fatal-error window for a dirty migration state; verify the app starts on a fresh directory and on a copy of an existing `local.db`
+- [x] 6.2 Implement the `LibraryState` snapshot entity with `reload()` and the action helper that runs core calls on the background executor, reloads afterwards and shows a notification naming the action on error; verify with a headless test that a failing action produces a notification and still reloads
+- [x] 6.3 Build the shell: collapsible sidebar with Library and Application groups, current-section highlight, header with sidebar toggle, system light and dark appearance; verify by switching sections and toggling the OS appearance
 - [ ] 6.4 Build the settings dialog (three options, Apple Music option disabled with a note away from macOS, save with confirmation toast); verify a saved option survives a restart
 - [ ] 6.5 Implement window lifecycle: quit on close on Linux; **(macOS)** stay running and reopen on activation; verify on each platform
 
@@ -60,7 +60,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 
 - [ ] 7.1 Port page clamping and build the Songs table (Title, Artist, Album, actions) with paging against the core paged query; verify with the three clamp tests and by paging a library of more than 25 songs
 - [ ] 7.2 Add the song hover preview and the row menu (Edit, Show in File Explorer, Delete); verify delete removes the row and file, and reveal opens the file manager at the file
-- [ ] 7.3 Build the reusable form dialog (title, optional artwork tab, cancel and submit, disabled while busy, stays open and reloads on failure) and the searchable multi-select for artists and producers; verify with a headless test of the busy and failure paths
+- [x] 7.3 Build the reusable form dialog (title, optional artwork tab, cancel and submit, disabled while busy, stays open and reloads on failure) and the searchable multi-select for artists and producers; verify with a headless test of the busy and failure paths
 - [ ] 7.4 Build the song edit dialog (name, artists, producers, album picker with free text and non-single albums, single toggle that saves and restores album and track, track number enablement, "of N" total, read-only artwork, skip when unchanged, tag write with failure notice); verify each scenario under "Editing a song", "Album chosen by name" and "Singles" in the library-management spec by hand
 - [ ] 7.5 Build the Albums grid and album dialog (create and edit, artwork by file prompt or drop, tag rewrite on edit with failure count, skip when unchanged) and album delete; verify each album scenario in the library-management spec by hand
 - [ ] 7.6 Build the Artists grid (no actions menu) and the create-artist dialog without an artwork tab; verify a created artist appears and is selectable in other forms
