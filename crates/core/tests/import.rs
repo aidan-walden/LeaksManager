@@ -292,3 +292,81 @@ fn inherits_artists_and_artwork_from_each_files_own_album() {
         ])
     );
 }
+
+// Beyond workflows.test.ts: the TS created CREATE_NEW artists in mapping
+// insertion order (first appearance); `artist_mapping` is a HashMap here.
+#[test]
+fn creates_new_artists_in_first_appearance_order() {
+    let f = Fixture::new();
+    let names = ["Zed", "Alpha", "Mid", "Bravo"];
+    let input = CreateSongsWithMetadataInput {
+        files_data: vec![
+            SongImportDraft {
+                original_filename: "a.mp3".into(),
+                filepath: "uploads/songs/a.mp3".into(),
+                parsed_artists: vec!["Zed".into(), "Alpha".into()],
+                has_unmapped_artists: true,
+                ..Default::default()
+            },
+            SongImportDraft {
+                original_filename: "b.mp3".into(),
+                filepath: "uploads/songs/b.mp3".into(),
+                parsed_artists: vec!["Alpha".into(), "Mid".into(), "Bravo".into()],
+                has_unmapped_artists: true,
+                ..Default::default()
+            },
+        ],
+        artist_mapping: names
+            .iter()
+            .map(|n| ((*n).to_owned(), ArtistMappingTarget::CreateNew))
+            .collect(),
+        ..Default::default()
+    };
+
+    create_songs_with_metadata(&f.db, f.static_path(), &input).unwrap();
+
+    let ids: Vec<i64> = names
+        .iter()
+        .map(|n| find_artist_by_name(&f.db, n).unwrap().unwrap().id)
+        .collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+}
+
+// Beyond workflows.test.ts: embedded artwork (now held as bytes) counted in
+// phase one and saved into uploads/artwork in phase two.
+#[test]
+fn uses_embedded_artwork_end_to_end() {
+    let f = Fixture::new();
+    let source = Path::new(FIXTURES).join("app-tagged.mp3");
+
+    let extracted =
+        upload_and_extract_metadata(&f.db, f.static_path(), std::slice::from_ref(&source), None)
+            .unwrap();
+    assert_eq!(extracted.files_with_artwork, 1);
+    assert_eq!(extracted.files_data[0].original_filename, "app-tagged.mp3");
+
+    let songs = create_songs_with_metadata(
+        &f.db,
+        f.static_path(),
+        &CreateSongsWithMetadataInput {
+            files_data: extracted.files_data,
+            artist_mapping: extracted
+                .unmapped_artists
+                .into_iter()
+                .map(|n| (n, ArtistMappingTarget::CreateNew))
+                .collect(),
+            use_embedded_artwork: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let artwork = songs[0].artwork_path.as_deref().unwrap();
+    assert!(artwork.starts_with("uploads/artwork/") && artwork.ends_with("-artwork.png"));
+    assert_eq!(
+        fs::read(f.static_path().join(artwork)).unwrap(),
+        fs::read(Path::new(FIXTURES).join("cover.png")).unwrap()
+    );
+    assert_eq!(songs[0].name, "App Title");
+    assert!(source.exists());
+}

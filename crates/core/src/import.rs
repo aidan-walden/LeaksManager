@@ -122,6 +122,30 @@ pub fn upload_and_extract_metadata(
     })
 }
 
+/// The mapping's keys in the order the TS walked `Object.entries`: the frontend
+/// builds the mapping from `unmappedArtists`, i.e. first appearance across the
+/// files' parsed artists. `artist_mapping` is a `HashMap`, so that order is
+/// rebuilt here; keys not found in any file come last, sorted.
+fn mapping_order(input: &CreateSongsWithMetadataInput) -> Vec<&str> {
+    let mut seen = HashSet::new();
+    let mut order: Vec<&str> = input
+        .files_data
+        .iter()
+        .flat_map(|fd| &fd.parsed_artists)
+        .map(String::as_str)
+        .filter(|name| input.artist_mapping.contains_key(*name) && seen.insert(*name))
+        .collect();
+    let mut rest: Vec<&str> = input
+        .artist_mapping
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !seen.contains(name))
+        .collect();
+    rest.sort_unstable();
+    order.extend(rest);
+    order
+}
+
 // Second step: resolve the artist mapping (CREATE_NEW → new artist), inherit album
 // artists/artwork, and create songs.
 pub fn create_songs_with_metadata(
@@ -132,13 +156,13 @@ pub fn create_songs_with_metadata(
     let settings = get_settings(db)?;
 
     let mut mapped_artist_ids = std::collections::HashMap::new();
-    for (artist_name, resolution) in &input.artist_mapping {
-        let id = match resolution {
+    for artist_name in mapping_order(input) {
+        let id = match &input.artist_mapping[artist_name] {
             ArtistMappingTarget::CreateNew => {
                 create_artist(
                     db,
                     &CreateArtistInput {
-                        name: artist_name.clone(),
+                        name: artist_name.to_owned(),
                         ..Default::default()
                     },
                 )?
@@ -146,7 +170,7 @@ pub fn create_songs_with_metadata(
             }
             ArtistMappingTarget::Existing(id) => *id,
         };
-        mapped_artist_ids.insert(artist_name.as_str(), id);
+        mapped_artist_ids.insert(artist_name, id);
     }
 
     let mut created = Vec::new();
