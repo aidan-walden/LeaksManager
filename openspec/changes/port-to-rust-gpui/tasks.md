@@ -58,7 +58,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 
 ## 7. App: library views and dialogs
 
-- [ ] 7.1 Port page clamping and build the Songs table (Title, Artist, Album, actions) with paging against the core paged query; verify with the three clamp tests and by paging a library of more than 25 songs
+- [x] 7.1 Port page clamping and build the Songs table (Title, Artist, Album, actions) with paging against the core paged query; verify with the three clamp tests and by paging a library of more than 25 songs
 - [ ] 7.2 Add the song hover preview and the row menu (Edit, Show in File Explorer, Delete); verify delete removes the row and file, and reveal opens the file manager at the file
 - [x] 7.3 Build the reusable form dialog (title, optional artwork tab, cancel and submit, disabled while busy, stays open and reloads on failure) and the searchable multi-select for artists and producers; verify with a headless test of the busy and failure paths
 - [ ] 7.4 Build the song edit dialog (name, artists, producers, album picker with free text and non-single albums, single toggle that saves and restores album and track, track number enablement, "of N" total, read-only artwork, skip when unchanged, tag write with failure notice); verify each scenario under "Editing a song", "Album chosen by name" and "Singles" in the library-management spec by hand
