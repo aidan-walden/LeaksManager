@@ -303,7 +303,12 @@ mod tests {
                 "disabled off macOS"
             );
             assert_ne!(dialog.find("clear-track-num").disabled(), Some(true));
-            dialog.click("save", cx);
+            dialog.click("clear-track-num", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.within("dialog").click("save", cx);
         })
         .unwrap();
         cx.wait_for(app.window.into(), Duration::from_secs(5), |window, cx| {
@@ -321,5 +326,14 @@ mod tests {
             })
             .unwrap();
         assert_eq!(stored, 1, "the stored Apple Music value is not overwritten");
+        let reopened = Library::open(app.data_dir.path()).expect("reopen library");
+        assert!(
+            reopened
+                .initial_data()
+                .unwrap()
+                .settings
+                .clear_track_number_on_upload,
+            "the save ran"
+        );
     }
 }

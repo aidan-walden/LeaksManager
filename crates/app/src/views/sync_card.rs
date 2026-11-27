@@ -666,6 +666,49 @@ mod tests {
         assert_eq!(error_message(&app, cx).as_deref(), Some(NOT_MACOS_MESSAGE));
     }
 
+    fn finish_with(app: &CardApp, cx: &mut TestAppContext, result: SyncResult) {
+        let card = app.card.clone();
+        cx.update_window(app.window.into(), move |_, window, cx| {
+            card.update(cx, |card, cx| {
+                card.sync.start_sync();
+                card.finish(&Ok(result), window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// All succeeded: a confirmation toast and the card disappears.
+    #[gpui_kit::test]
+    async fn all_succeeded_hides_the_card(cx: &mut TestAppContext) {
+        let app = open_card(cx);
+        finish_with(&app, cx, result(5, 2, 3, 0));
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("notification").is_some(), "confirmation");
+            assert!(window.try_find("sync").is_none(), "card hidden");
+        })
+        .unwrap();
+    }
+
+    /// Some failed: the card stays with "1 of 5 songs failed" and Retry Sync.
+    #[gpui_kit::test]
+    async fn some_failed_offers_retry(cx: &mut TestAppContext) {
+        let app = open_card(cx);
+        finish_with(&app, cx, result(5, 2, 2, 1));
+        let counts = app.card.read_with(cx, |c, _| {
+            let e = c.sync_state().last_sync_error.clone().unwrap();
+            (e.failed_count, e.total_count)
+        });
+        assert_eq!(counts, (1, 5));
+        cx.update_window(app.window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("notification").is_some(), "error toast");
+        })
+        .unwrap();
+        assert_buttons(&app, cx, "Retry Sync", false);
+    }
+
     /// Dismiss hides the card; a later snapshot (an edit) keeps it hidden.
     #[gpui_kit::test]
     async fn dismiss_hides_until_next_sync(cx: &mut TestAppContext) {
