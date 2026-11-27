@@ -252,7 +252,8 @@ fn sync_outcome(result: &std::result::Result<SyncResult, String>, now_ms: i64) -
 
 impl Render for SyncCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().id("sync-card").test_support();
+        // The sidebar footer is a row: take its width and wrap inside it.
+        let root = div().id("sync-card").test_support().flex_1().min_w_0();
         if !self.sync.should_show() {
             return root;
         }
@@ -298,6 +299,7 @@ impl Render for SyncCard {
 
         root.mb_4().child(
             v_flex()
+                .w_full()
                 .gap_4()
                 .p_4()
                 .rounded_lg()
