@@ -86,6 +86,28 @@ This means the app does not build against Zed's `gpui` crate directly. It builds
 
 The first task group is a spike that confirms each row against the pinned version before any view is written. Where the kit has no match, build the piece on GPUI directly.
 
+**Spike results (task 1.4, GPUI Kit 0.11.0).** Paths are under `gpui_kit::component` unless prefixed. Details, gotchas and an API cheat sheet are in `crates/app/SPIKE.md`; the gallery is `crates/app/examples/gallery.rs`.
+
+| Needed | Chosen |
+| --- | --- |
+| collapsible sidebar with groups | `sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem, SidebarToggleButton}`, `SidebarCollapsible::Offcanvas` |
+| table with external paging | `table::{DataTable, TableState, TableDelegate, Column}` + `pagination::Pagination` |
+| modal dialog with tabs and footer actions | `WindowExt::open_dialog` with `dialog::{Dialog, DialogFooter}` and `tab::{TabBar, Tab}` |
+| form controls, numeric input | `input::{Input, InputState, NumberInput}`, `checkbox::Checkbox`, `button::Button` |
+| searchable multi-select with removable chips | `combobox::{Combobox, ComboboxState}` with `.multiple(true)`; chips hand-built in `render_trigger` |
+| searchable single-select accepting free text | `Combobox` with a custom `SearchableListDelegate` (typed text as a synthetic first item) |
+| hover popover | `hover_card::HoverCard` |
+| row and card action menus | `menu::{DropdownMenu, PopupMenu, PopupMenuItem}` |
+| toast notifications | `WindowExt::push_notification` with `notification::Notification` |
+| external file drop target | hand-built: `div().on_drop::<ExternalPaths>` + `drag_over::<ExternalPaths>` |
+| progress, scroll area, badge | `progress::Progress`, `scroll::ScrollableElement::overflow_y_scrollbar`, `badge::Badge` / `tag::Tag` |
+| open-file prompt filtered to images | `gpui_kit::App::prompt_for_paths`; it has no type filter, so the extension is checked after picking |
+| confirm prompt | `WindowExt::open_alert_dialog` (GPUI's `Window::prompt` falls back to an unstyled in-window prompt on Linux) |
+| image from a filesystem path | `gpui_kit::img(PathBuf)` with `.with_fallback(..)` |
+| reveal in file manager | `gpui_kit::App::reveal_path` |
+| system light/dark appearance | `Theme::sync_system_appearance` + `observe_window_appearance` (not automatic) |
+| headless window tests | `#[gpui_kit::test]` with the `test-support` feature as a dev-dependency |
+
 *Alternative considered:* raw `gpui` from crates.io. Rejected for now: 0.2.2 is a year old and every control above would be hand-written. `AGENTS.md` already prefers existing components over hand-written ones.
 
 *Alternative considered:* a git dependency on the Zed monorepo or the new standalone repository. Rejected: heavy and unpinned (monorepo), or not ready (standalone). The kit's components are compiled against its own GPUI snapshot, so the app can move to an official GPUI release only when the kit does, or by replacing the kit's components. View code written against GPUI's own element and entity API carries over either way.
