@@ -1,3 +1,12 @@
+#[allow(dead_code)]
+mod artist_mapping;
+#[allow(dead_code)]
+mod import_flow;
+#[allow(dead_code)]
+mod paging;
+#[allow(dead_code)]
+mod sync_state;
+
 use gpui_kit::*;
 
 struct MainWindow;
