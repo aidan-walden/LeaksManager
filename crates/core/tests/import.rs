@@ -370,3 +370,61 @@ fn uses_embedded_artwork_end_to_end() {
     assert_eq!(songs[0].name, "App Title");
     assert!(source.exists());
 }
+
+#[test]
+fn a_failed_upload_removes_the_copies_it_already_made() {
+    let f = Fixture::new();
+    let good = f.source_file(
+        "good.mp3",
+        &fs::read(Path::new(FIXTURES).join("clip.mp3")).unwrap(),
+    );
+    let missing = f.source_dir.path().join("missing.mp3");
+
+    let result = upload_and_extract_metadata(&f.db, f.static_path(), &[good, missing], None);
+
+    assert!(result.is_err());
+    let left: Vec<_> = fs::read_dir(f.static_path().join("uploads").join("songs"))
+        .unwrap()
+        .collect();
+    assert!(left.is_empty(), "orphaned copies: {left:?}");
+}
+
+#[test]
+fn a_failed_song_removes_its_saved_embedded_artwork() {
+    let f = Fixture::new();
+    let src = f.source_file(
+        "tagged.mp3",
+        &fs::read(Path::new(FIXTURES).join("app-tagged.mp3")).unwrap(),
+    );
+    let uploaded = upload_and_extract_metadata(&f.db, f.static_path(), &[src], None).unwrap();
+    assert_eq!(uploaded.files_with_artwork, 1);
+    f.db.execute_batch(
+        "CREATE TRIGGER fail_insert BEFORE INSERT ON songs BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+    )
+    .unwrap();
+    let mapping: HashMap<String, ArtistMappingTarget> = uploaded
+        .unmapped_artists
+        .iter()
+        .map(|name| (name.clone(), ArtistMappingTarget::CreateNew))
+        .collect();
+
+    let created = create_songs_with_metadata(
+        &f.db,
+        f.static_path(),
+        &CreateSongsWithMetadataInput {
+            files_data: uploaded.files_data,
+            artist_mapping: mapping,
+            album_id: None,
+            use_embedded_artwork: true,
+        },
+    )
+    .unwrap();
+
+    assert!(created.is_empty());
+    for dir in ["songs", "artwork"] {
+        let left: Vec<_> = fs::read_dir(f.static_path().join("uploads").join(dir))
+            .unwrap()
+            .collect();
+        assert!(left.is_empty(), "orphaned {dir}: {left:?}");
+    }
+}

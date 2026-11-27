@@ -71,48 +71,59 @@ pub fn upload_and_extract_metadata(
     let mut unmapped_artists: Vec<String> = Vec::new();
     let mut seen_unmapped: HashSet<String> = HashSet::new();
     let mut files_with_artwork = 0;
+    // Every copy made so far. If any file fails, the call fails and none of these
+    // become songs, so they are removed ("Failed imports leave no orphans").
+    let mut copied: Vec<String> = Vec::new();
 
-    for path in paths {
-        let rel_path = copy_into_uploads(static_path, "songs", path)?;
-        let original_filename = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+    let mut extract = || -> Result<()> {
+        for path in paths {
+            let rel_path = copy_into_uploads(static_path, "songs", path)?;
+            copied.push(rel_path.clone());
+            let original_filename = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
 
-        let metadata = static_file_path(static_path, &rel_path)
-            .and_then(read_metadata)
-            .unwrap_or_default();
+            let metadata = static_file_path(static_path, &rel_path)
+                .and_then(read_metadata)
+                .unwrap_or_default();
 
-        let parsed_artists = parse_artists(metadata.artist.as_deref());
-        let mut unmapped = Vec::new();
-        for name in &parsed_artists {
-            if find_artist_by_name(db, name)?.is_none() {
-                unmapped.push(name.clone());
+            let parsed_artists = parse_artists(metadata.artist.as_deref());
+            let mut unmapped = Vec::new();
+            for name in &parsed_artists {
+                if find_artist_by_name(db, name)?.is_none() {
+                    unmapped.push(name.clone());
+                }
             }
-        }
-        for name in &unmapped {
-            if seen_unmapped.insert(name.clone()) {
-                unmapped_artists.push(name.clone());
+            for name in &unmapped {
+                if seen_unmapped.insert(name.clone()) {
+                    unmapped_artists.push(name.clone());
+                }
             }
+
+            if metadata.artwork.is_some() {
+                files_with_artwork += 1;
+            }
+
+            let album = match (album_id, non_empty(metadata.album.as_deref())) {
+                (None, Some(album_name)) => find_album_by_name(db, album_name)?,
+                _ => None,
+            };
+
+            files_data.push(SongImportDraft {
+                original_filename,
+                filepath: rel_path,
+                metadata,
+                parsed_artists,
+                has_unmapped_artists: !unmapped.is_empty(),
+                album_id: album.map(|a| a.id),
+            });
         }
-
-        if metadata.artwork.is_some() {
-            files_with_artwork += 1;
-        }
-
-        let album = match (album_id, non_empty(metadata.album.as_deref())) {
-            (None, Some(album_name)) => find_album_by_name(db, album_name)?,
-            _ => None,
-        };
-
-        files_data.push(SongImportDraft {
-            original_filename,
-            filepath: rel_path,
-            metadata,
-            parsed_artists,
-            has_unmapped_artists: !unmapped.is_empty(),
-            album_id: album.map(|a| a.id),
-        });
+        Ok(())
+    };
+    if let Err(err) = extract() {
+        cleanup_files(static_path, &copied);
+        return Err(err);
     }
 
     Ok(UploadAndExtractResult {
@@ -198,6 +209,17 @@ pub fn create_songs_with_metadata(
         };
 
         let metadata = &fd.metadata;
+        let artwork_path = resolve_upload_artwork(
+            static_path,
+            input.use_embedded_artwork,
+            metadata,
+            album.as_ref(),
+        );
+        // Embedded artwork is saved per song; the album's artwork is shared and kept.
+        let saved_artwork = artwork_path
+            .as_deref()
+            .filter(|_| input.use_embedded_artwork && metadata.artwork.is_some())
+            .map(str::to_owned);
         let song_input = CreateSongInput {
             name: non_empty(metadata.title.as_deref())
                 .unwrap_or(&fd.original_filename)
@@ -206,12 +228,7 @@ pub fn create_songs_with_metadata(
             producer_ids: match_producers_from_filename(db, &fd.original_filename, &artist_ids)?,
             artist_ids,
             album_id,
-            artwork_path: resolve_upload_artwork(
-                static_path,
-                input.use_embedded_artwork,
-                metadata,
-                album.as_ref(),
-            ),
+            artwork_path: artwork_path.clone(),
             genre: non_empty(metadata.genre.as_deref()).map(str::to_owned),
             year: metadata.year.filter(|&y| y > 0),
             track_number: if settings.clear_track_number_on_upload {
@@ -228,7 +245,9 @@ pub fn create_songs_with_metadata(
             Ok(song) => song,
             Err(err) => {
                 eprintln!("createSong failed for {}: {err}", fd.original_filename);
-                cleanup_files(static_path, &[fd.filepath.as_str()]);
+                let mut orphans = vec![fd.filepath.as_str()];
+                orphans.extend(saved_artwork.as_deref());
+                cleanup_files(static_path, &orphans);
                 continue;
             }
         };

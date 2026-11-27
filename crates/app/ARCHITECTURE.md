@@ -23,20 +23,20 @@ cargo test -p leaks-manager                                  # unit + headless w
 | `components/drop_zone.rs` | `DropZone`: file drop target with optional click-to-pick; `FileKind` filters. | foundation |
 | `components/artwork.rs` | `artwork_img(lib, rel_path)`: stored path → image with the default fallback. | foundation |
 | `views/shell.rs` | Sidebar, header, section switching, theme following. | foundation |
-| `views/songs.rs` | `SongsView` (placeholder) | 7.1, 7.2, 7.9 |
-| `views/albums.rs` | `AlbumsView` (placeholder) | 7.5, 7.9 |
-| `views/artists.rs` | `ArtistsView` (placeholder) | 7.6 |
-| `views/producers.rs` | `ProducersView` (placeholder) | 7.7 |
-| `views/sync_card.rs` | `SyncCard` (placeholder, sidebar footer) + `sync_state.rs` | 7.10 |
-| `dialogs/settings.rs` | `open_settings_dialog` (stub; the sidebar already calls it) | 6.4 |
-| `dialogs/song.rs` | `open_song_dialog(state, song, window, cx)` (stub; the Songs row menu calls it) | 7.4 |
+| `views/songs.rs` | `SongsView` | 7.1, 7.2, 7.9 |
+| `views/albums.rs` | `AlbumsView` | 7.5, 7.9 |
+| `views/artists.rs` | `ArtistsView` | 7.6 |
+| `views/producers.rs` | `ProducersView` | 7.7 |
+| `views/sync_card.rs` | `SyncCard` (sidebar footer) + `sync_state.rs` | 7.10 |
+| `dialogs/settings.rs` | `open_settings_dialog` (called from the sidebar) | 6.4 |
+| `dialogs/song.rs` | `open_song_dialog(state, song, window, cx)` (called from the Songs row menu) | 7.4 |
 | `dialogs/{album,artist,producer}.rs` | empty (opened from their own views) | 7.5, 7.6, 7.7 |
 | `dialogs/{artwork_choice,artist_mapping}.rs` | empty | 7.9 |
-| `importer.rs` | `start_import` (stub; views call it with dropped audio paths) + `import_flow.rs`, `artist_mapping.rs` | 7.9 |
+| `importer.rs` | `start_import` (views call it with dropped audio paths) + `import_flow.rs`, `artist_mapping.rs` | 7.9 |
 | `paging.rs` | `clamp_songs_page` (used by `LibraryState`) | done |
 | `test_support.rs` | `TestApp::open(cx)` / `open_with(cx, seed)`: real shell over a temp `Library`. | foundation |
 
-Every `mod` line exists already; later tasks only edit their own files. Keep the stub signatures (constructors, `open_settings_dialog`, `open_song_dialog`, `start_import`); add fields and private helpers freely. `main.rs` carries `#![allow(dead_code)]` while the stubs are unused; remove it once every view is in.
+`main.rs` still carries `#![allow(dead_code)]`; removing it surfaces about a dozen unused helper methods in shared components, to clean up before `cargo clippy -- -D warnings` (task 9.4).
 
 ## Core facade
 
