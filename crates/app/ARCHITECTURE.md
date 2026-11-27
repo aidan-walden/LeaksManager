@@ -35,6 +35,7 @@ cargo test -p leaks-manager                                  # unit + headless w
 | `importer.rs` | `start_import` (views call it with dropped audio paths) + `import_flow.rs`, `artist_mapping.rs` | 7.9 |
 | `paging.rs` | `clamp_songs_page` (used by `LibraryState`) | done |
 | `test_support.rs` | `TestApp::open(cx)` / `open_with(cx, seed)`: real shell over a temp `Library`. | foundation |
+| `drop_import_tests.rs` | Headless end-to-end tests: simulated file drops on the Songs view and album cards through to the import. | 7.9 |
 
 `main.rs` still carries `#![allow(dead_code)]`; removing it surfaces about a dozen unused helper methods in shared components, to clean up before `cargo clippy -- -D warnings` (task 9.4).
 
