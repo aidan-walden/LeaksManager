@@ -13,18 +13,18 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 
 ## 2. Core: storage
 
-- [ ] 2.1 Port `electron/paths.ts` to `core/src/paths.rs` (relative-path normalization, uploads-root check, filename validation, unique upload path with millisecond timestamp and random token, under-uploads check) with tests for every rejection and the leading-slash case; verify `cargo test -p leaks-core paths` passes
-- [ ] 2.2 Implement data-directory resolution (environment variable, debug `dev-data/`, release platform directory named `leaks-manager`) and creation of `uploads/songs` and `uploads/artwork`; verify with tests for each of the three branches
-- [ ] 2.3 Port `electron/files.ts` as path-based copy, delete and best-effort cleanup that returns the count deleted; verify with tests including a missing file
-- [ ] 2.4 Embed `electron/migrations/*.up.sql` in the core crate at compile time, reading them from their current location so the Electron code is untouched; verify with a test that the embedded set holds versions 1 to 4 in order
-- [ ] 2.5 Implement the connection setup (`rusqlite` bundled, `foreign_keys = ON`, Unicode-aware `LOWER` override); verify with a test that `LOWER('ÉMILE') = 'émile'` and that deleting a parent row cascades
-- [ ] 2.6 Port `electron/db/migrate.ts` (single-row version table, dirty check, legacy structure detection) and the four tests in `migrate.test.ts`, plus a dirty-state test; verify `cargo test -p leaks-core migrate` passes
-- [ ] 2.7 Port `electron/domain/sync.test.ts` (seven trigger tests) against the Rust connection; verify they pass, proving the embedded migrations behave identically
+- [x] 2.1 Port `electron/paths.ts` to `core/src/paths.rs` (relative-path normalization, uploads-root check, filename validation, unique upload path with millisecond timestamp and random token, under-uploads check) with tests for every rejection and the leading-slash case; verify `cargo test -p leaks-core paths` passes
+- [x] 2.2 Implement data-directory resolution (environment variable, debug `dev-data/`, release platform directory named `leaks-manager`) and creation of `uploads/songs` and `uploads/artwork`; verify with tests for each of the three branches
+- [x] 2.3 Port `electron/files.ts` as path-based copy, delete and best-effort cleanup that returns the count deleted; verify with tests including a missing file
+- [x] 2.4 Embed `electron/migrations/*.up.sql` in the core crate at compile time, reading them from their current location so the Electron code is untouched; verify with a test that the embedded set holds versions 1 to 4 in order
+- [x] 2.5 Implement the connection setup (`rusqlite` bundled, `foreign_keys = ON`, Unicode-aware `LOWER` override); verify with a test that `LOWER('ÉMILE') = 'émile'` and that deleting a parent row cascades
+- [x] 2.6 Port `electron/db/migrate.ts` (single-row version table, dirty check, legacy structure detection) and the four tests in `migrate.test.ts`, plus a dirty-state test; verify `cargo test -p leaks-core migrate` passes
+- [x] 2.7 Port `electron/domain/sync.test.ts` (seven trigger tests) against the Rust connection; verify they pass, proving the embedded migrations behave identically
 
 ## 3. Core: library domain
 
 - [x] 3.1 Port `models.ts` and `rows.ts` to Rust structs and row mappers (null timestamps become 0, fractional duration kept); verify with a mapper test per entity
-- [ ] 3.2 Port `links.ts` (ordered insert, delete-and-reinsert replace) and `artists.ts` (`parse_artists`, create, list, case-insensitive find) with the five `parseArtists` tests; verify they pass
+- [x] 3.2 Port `links.ts` (ordered insert, delete-and-reinsert replace) and `artists.ts` (`parse_artists`, create, list, case-insensitive find) with the five `parseArtists` tests; verify they pass
 - [ ] 3.3 Port `albums.ts` (create with at-least-one-artist rule, update, delete, summaries with song count, find by name, resolve-or-create with ordered artist match, single flag and artwork inheritance, set artwork from a file path) with `albums.test.ts` and resolve-or-create tests for each scenario in the library-management spec; verify they pass
 - [ ] 3.4 Port `songs.ts` CRUD and reads (create, full-state update, delete with file cleanup, paged list newest first, count, readable song with ordered artists and producers) with the CRUD tests from `songs.test.ts`; verify they pass
 - [ ] 3.5 Port `producers.ts` (create, update with alias replacement, delete, list with aliases, alias uniqueness, pattern loading, `match_patterns` using an explicit ASCII word boundary) with `producers.test.ts`; verify they pass, including a test with a non-ASCII filename
