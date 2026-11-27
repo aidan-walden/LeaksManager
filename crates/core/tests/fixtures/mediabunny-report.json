@@ -1,0 +1,170 @@
+{
+ "clip.mp3": {
+  "title": null,
+  "artist": null,
+  "album": null,
+  "year": null,
+  "genre": null,
+  "trackNumber": null,
+  "duration": 0.216,
+  "artwork": null,
+  "rawKeys": {
+   "TSSE": "Lavf62.12.102"
+  }
+ },
+ "clip.flac": {
+  "title": null,
+  "artist": null,
+  "album": null,
+  "year": null,
+  "genre": null,
+  "trackNumber": null,
+  "duration": 0.192,
+  "artwork": null,
+  "rawKeys": {
+   "vendor": "Lavf62.12.102",
+   "ENCODER": "Lavf62.12.102"
+  }
+ },
+ "clip.m4a": {
+  "title": null,
+  "artist": null,
+  "album": null,
+  "year": null,
+  "genre": null,
+  "trackNumber": null,
+  "duration": 0.1,
+  "artwork": null,
+  "rawKeys": {}
+ },
+ "clip.ogg": {
+  "title": null,
+  "artist": null,
+  "album": null,
+  "year": null,
+  "genre": null,
+  "trackNumber": null,
+  "duration": 0.0535,
+  "artwork": null,
+  "rawKeys": {
+   "vendor": "Lavf62.12.102",
+   "ENCODER": "Lavc62.28.102 libopus"
+  }
+ },
+ "app-tagged.mp3": {
+  "title": "App Title",
+  "artist": "Artist A, Artist B",
+  "album": "App Album",
+  "year": 2023,
+  "genre": "Rap",
+  "trackNumber": 3,
+  "duration": 0.216,
+  "artwork": {
+   "mimeType": "image/png",
+   "len": 77
+  },
+  "albumArtist": "Artist A",
+  "tracksTotal": 10,
+  "rawKeys": {
+   "TIT2": "App Title",
+   "TPE1": "Artist A, Artist B",
+   "TPE2": "Artist A",
+   "TALB": "App Album",
+   "TCON": "Rap",
+   "TDRC": "2023-06-15",
+   "TRCK": "3/10",
+   "APIC": "<Uint8Array>",
+   "TSSE": "Lavf62.12.102",
+   "TCOM": "Prod One, Prod Two",
+   "©wrt": "<Uint8Array>"
+  }
+ },
+ "app-tagged.flac": {
+  "title": "App Title",
+  "artist": "Artist A, Artist B",
+  "album": "App Album",
+  "year": 2023,
+  "genre": "Rap",
+  "trackNumber": 3,
+  "duration": 0.168,
+  "artwork": {
+   "mimeType": "image/png",
+   "len": 77
+  },
+  "albumArtist": "Artist A",
+  "tracksTotal": 10,
+  "rawKeys": {
+   "vendor": "Mediabunny",
+   "TITLE": "App Title",
+   "ARTIST": "Artist A, Artist B",
+   "ALBUMARTIST": "Artist A",
+   "ALBUM": "App Album",
+   "GENRE": "Rap",
+   "DATE": "2023-06-15",
+   "TRACKNUMBER": "3",
+   "TRACKTOTAL": "10",
+   "ENCODER": "Lavf62.12.102",
+   "TCOM": "Prod One, Prod Two",
+   "©WRT": "Prod One, Prod Two",
+   "PRODUCER": "Prod One, Prod Two"
+  }
+ },
+ "app-tagged.m4a": {
+  "title": "App Title",
+  "artist": "Artist A, Artist B",
+  "album": "App Album",
+  "year": 2023,
+  "genre": "Rap",
+  "trackNumber": 3,
+  "duration": 0.1,
+  "artwork": {
+   "mimeType": "image/png",
+   "len": 77
+  },
+  "albumArtist": "Artist A",
+  "tracksTotal": 10,
+  "rawKeys": {
+   "©nam": "App Title",
+   "©ART": "Artist A, Artist B",
+   "aART": "Artist A",
+   "©alb": "App Album",
+   "©gen": "Rap",
+   "©day": "2023-06-15",
+   "trkn": "<Uint8Array>",
+   "covr": "<RichImageData>",
+   "TCOM": "Prod One, Prod Two",
+   "©wrt": "Prod One, Prod Two"
+  }
+ },
+ "app-tagged.ogg": {
+  "title": "App Title",
+  "artist": "Artist A, Artist B",
+  "album": "App Album",
+  "year": 2023,
+  "genre": "Rap",
+  "trackNumber": 3,
+  "duration": 0.0535,
+  "artwork": {
+   "mimeType": "image/png",
+   "len": 77
+  },
+  "albumArtist": "Artist A",
+  "tracksTotal": 10,
+  "rawKeys": {
+   "vendor": "Mediabunny",
+   "TITLE": "App Title",
+   "ARTIST": "Artist A, Artist B",
+   "ALBUMARTIST": "Artist A",
+   "ALBUM": "App Album",
+   "GENRE": "Rap",
+   "DATE": "2023-06-15",
+   "TRACKNUMBER": "3",
+   "TRACKTOTAL": "10",
+   "METADATA_BLOCK_PICTURE": "AAAAAwAAAAlpbWFnZS9wbmcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE2JUE5HDQoaCgAAAA1JSERSAAAACAAAAAgIBgAAAMQPvosAAAAUSURBVHicY2Rg+M+ABzDhkxxWCgCkHAF9axP1HQAAAABJRU5ErkJggg==",
+   "ENCODER": "Lavc62.28.102 libopus",
+   "TCOM": "Prod One, Prod Two",
+   "©WRT": "Prod One, Prod Two",
+   "PRODUCER": "Prod One, Prod Two"
+  }
+ }
+}
