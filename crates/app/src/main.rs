@@ -14,6 +14,8 @@ mod app_assets;
 mod artist_mapping;
 mod components;
 mod dialogs;
+#[cfg(test)]
+mod drop_import_tests;
 mod fatal;
 mod import_flow;
 mod importer;
