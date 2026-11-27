@@ -71,8 +71,11 @@ impl ScriptRunner for OsascriptRunner {
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
-        let message = format!("Command failed: osascript ({})", output.status);
-        let out = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut argv = vec!["-e", script];
+        argv.extend(args.iter().map(String::as_str));
+        let message = command_failed_message("osascript", &argv, &stderr);
+        let out = stderr.trim().to_string();
         eprintln!(
             "[AppleScript] osascript failed: {message}\n[AppleScript] output:\n{out}\n[AppleScript] script:\n{script}"
         );
@@ -99,14 +102,24 @@ impl ScriptRunner for OsascriptRunner {
         if output.status.success() {
             return Ok(());
         }
-        let message = format!("Command failed: open -a Music ({})", output.status);
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if err.is_empty() {
-            Err(Error::msg(message))
-        } else {
-            Err(Error::msg(format!("{message}\n{err}")))
-        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(Error::msg(command_failed_message(
+            "open",
+            &["-a", "Music"],
+            &stderr,
+        )))
     }
+}
+
+/// The message Node's `execFile` gives a command that exits non-zero, which the
+/// TypeScript surfaced: `Command failed: <file> <args joined by spaces>\n<stderr>`.
+fn command_failed_message(file: &str, args: &[&str], stderr: &str) -> String {
+    let mut cmd = file.to_string();
+    for arg in args {
+        cmd.push(' ');
+        cmd.push_str(arg);
+    }
+    format!("Command failed: {cmd}\n{stderr}")
 }
 
 /// Whether Apple Music is running.
@@ -646,6 +659,16 @@ mod tests {
         };
         let err = open_and_wait_with(&music, 3, Duration::ZERO).unwrap_err();
         assert_eq!(err.to_string(), "failed to open Apple Music: boom");
+    }
+
+    #[test]
+    fn command_failed_message_matches_node_exec_file() {
+        // Node: execFile('sh', ['-c', 'echo boom >&2; exit 1']) →
+        // "Command failed: sh -c echo boom >&2; exit 1\nboom\n"
+        assert_eq!(
+            command_failed_message("sh", &["-c", "echo boom >&2; exit 1"], "boom\n"),
+            "Command failed: sh -c echo boom >&2; exit 1\nboom\n"
+        );
     }
 
     #[test]
