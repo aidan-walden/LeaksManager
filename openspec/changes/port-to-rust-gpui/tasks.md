@@ -45,7 +45,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 - [ ] 5.1 Port `upload_and_extract_metadata` taking file paths (copy in, read tags with empty-metadata fallback, parse artists, flag unknown ones, link albums by tag unless a target album is given, count files with artwork); verify with the matching tests from `workflows.test.ts`
 - [ ] 5.2 Port `create_songs_with_metadata` (artist mapping with create-new, album artist inheritance, artwork resolution, producer matching, settings-driven track number, per-file failure cleanup, tag write after creation); verify with the remaining `workflows.test.ts` tests
 - [ ] 5.3 Port `apple-music.ts` behind a script-runner trait: running check, open-and-wait, find by identifier then by name and artist, update, add, mark synced, per-song failure results; keep the AppleScript text and argv ordering unchanged; verify by porting `apple-music-sync.test.ts` with a stub runner and adding tests for a lookup error and a tag-write failure
-- [ ] 5.4 Add a test that the metadata and artwork script builders place every text value in the argument list and none in the script source; verify it passes on Linux
+- [x] 5.4 Add a test that the metadata and artwork script builders place every text value in the argument list and none in the script source; verify it passes on Linux
 - [ ] 5.5 **(macOS)** Port `apple-music.test.ts` (real `osascript` with a hostile string) as a macOS-only test; verify it passes on a Mac
 
 ## 6. App: shell and state
