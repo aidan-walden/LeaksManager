@@ -14,7 +14,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, IndexPath, Sizable as _, Theme, ThemeMode,
     WindowExt as _,
     badge::Badge,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
     checkbox::Checkbox,
     combobox::{Combobox, ComboboxEvent, ComboboxState},
     dialog::DialogFooter,
@@ -163,9 +163,15 @@ struct AlbumChoice {
 impl SearchableListItem for AlbumChoice {
     type Value = SharedString;
 
+    /// Shown in the closed trigger, so it stays the plain value.
     fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    /// The dropdown row; only here does the synthetic item say "Create".
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
         if self.is_new {
-            format!("Create “{}”", self.title).into()
+            SharedString::from(format!("Create “{}”", self.title))
         } else {
             self.title.clone()
         }
@@ -400,6 +406,27 @@ impl Render for EditFooter {
     }
 }
 
+/// A yes/no confirmation drawn by the kit (the cross-platform alternative to
+/// `window.prompt`, which is a crude GPUI fallback on Linux).
+fn confirm_delete(window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, |alert, _, _| {
+        alert
+            .title("Delete album?")
+            .description("The album is removed from its songs and from Apple Music.")
+            .ok_text("Delete")
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
+            .on_ok(|_, _, _| {
+                log("alert dialog: delete confirmed");
+                true
+            })
+            .on_cancel(|_, _, _| {
+                log("alert dialog: cancelled");
+                true
+            })
+    });
+}
+
 fn open_edit_dialog(window: &mut Window, cx: &mut App) {
     // Persistent state is created before open_dialog: the builder re-runs.
     let form = cx.new(|cx| EditForm::new(window, cx));
@@ -517,6 +544,7 @@ impl Gallery {
                 );
             }),
             "prompt" => cx.defer_in(window, |this, window, cx| this.confirm(window, cx)),
+            "alert" => cx.defer_in(window, |_, window, cx| confirm_delete(window, cx)),
             "close" => cx
                 .spawn_in(window, async move |_, cx| {
                     cx.background_executor().timer(Duration::from_secs(2)).await;
@@ -726,40 +754,56 @@ impl Render for Gallery {
                         .gap_1()
                         .child("Multi-select with chips")
                         .child(
-                            Combobox::new(&self.artists)
-                                .placeholder("Artists")
-                                .search_placeholder("Search artists")
-                                .render_trigger(move |ctx, _, cx| {
-                                    let chips = ctx.selection().iter().map(|(ix, item)| {
-                                        let artists = artists.clone();
-                                        let ix = *ix;
-                                        Tag::secondary().child(
-                                            h_flex().gap_1().child(item.clone()).child(
-                                                Button::new(("chip-x", ix.row))
-                                                    .icon(IconName::Close)
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                        artists.update(cx, |s, cx| {
-                                                            s.remove_selected_index(ix, cx);
-                                                        });
-                                                        log(format!("chip removed row {}", ix.row));
-                                                    }),
-                                            ),
+                            div().id("artists-field").test_support().child(
+                                Combobox::new(&self.artists)
+                                    .placeholder("Artists")
+                                    .search_placeholder("Search artists")
+                                    .render_trigger(move |ctx, _, cx| {
+                                        // Chips are keyed by position in the selection, and removal
+                                        // is by value: stored IndexPaths are positions in the
+                                        // filtered view and can collide after a search.
+                                        let chips = ctx.selection().iter().enumerate().map(
+                                            |(pos, (_, item))| {
+                                                let artists = artists.clone();
+                                                let value = item.clone();
+                                                Tag::secondary().child(
+                                                    h_flex().gap_1().child(item.clone()).child(
+                                                        Button::new(("chip-x", pos))
+                                                            .icon(IconName::Close)
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .on_click(move |_, window, cx| {
+                                                                cx.stop_propagation();
+                                                                artists.update(cx, |s, cx| {
+                                                                    let rest: Vec<SharedString> = s
+                                                                        .selected_values()
+                                                                        .into_iter()
+                                                                        .filter(|v| v != &value)
+                                                                        .collect();
+                                                                    s.set_selected_values(
+                                                                        &rest, window, cx,
+                                                                    );
+                                                                });
+                                                                log(format!(
+                                                                    "chip removed: {value}"
+                                                                ));
+                                                            }),
+                                                    ),
+                                                )
+                                            },
+                                        );
+                                        h_flex().flex_wrap().gap_1().children(chips).when(
+                                            ctx.selection().is_empty(),
+                                            |el| {
+                                                el.child(
+                                                    div()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child("Artists"),
+                                                )
+                                            },
                                         )
-                                    });
-                                    h_flex().flex_wrap().gap_1().children(chips).when(
-                                        ctx.selection().is_empty(),
-                                        |el| {
-                                            el.child(
-                                                div()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child("Artists"),
-                                            )
-                                        },
-                                    )
-                                }),
+                                    }),
+                            ),
                         ),
                 )
                 .child(
@@ -829,6 +873,11 @@ impl Render for Gallery {
                         .on_click(|_, window, cx| {
                             window.push_notification(Notification::info("Hello from a toast"), cx)
                         }),
+                )
+                .child(
+                    Button::new("delete")
+                        .label("Delete… (alert dialog)")
+                        .on_click(|_, window, cx| confirm_delete(window, cx)),
                 )
                 .child(
                     Button::new("confirm")
@@ -991,6 +1040,7 @@ fn main() {
 mod tests {
     use super::{EditForm, Gallery};
     use gpui_kit::component::WindowExt as _;
+    use gpui_kit::component::searchable_list::SearchableListItem;
     use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
     use gpui_kit::{
         AppContext as _, Bounds, Entity, TestAppContext, WindowBounds, WindowHandle, WindowOptions,
@@ -1006,7 +1056,7 @@ mod tests {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(0.), px(0.)),
-                        size: size(px(1200.), px(900.)),
+                        size: size(px(1200.), px(1400.)),
                     })),
                     ..Default::default()
                 },
@@ -1062,19 +1112,68 @@ mod tests {
         .await;
     }
 
+    fn artist_values(view: &Entity<Gallery>, cx: &mut TestAppContext) -> Vec<String> {
+        view.read_with(cx, |g, cx| {
+            g.artists
+                .read(cx)
+                .selected_values()
+                .iter()
+                .map(|v| v.to_string())
+                .collect()
+        })
+    }
+
     #[gpui_kit::test]
     fn chip_remove_button_removes_one_selection(cx: &mut TestAppContext) {
         let (handle, view) = open(cx);
-        let before = view.read_with(cx, |g, cx| g.artists.read(cx).selected_values().len());
-        assert_eq!(before, 2);
+        assert_eq!(artist_values(&view, cx), ["Ada", "Cy"]);
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click(("chip-x", 0usize), cx);
         })
         .unwrap();
         cx.run_until_parked();
-        let after = view.read_with(cx, |g, cx| g.artists.read(cx).selected_values());
-        assert_eq!(after.len(), 1, "remaining: {after:?}");
+        assert_eq!(artist_values(&view, cx), ["Cy"]);
+    }
+
+    /// Select through a search (the filtered row index collides with an
+    /// existing selection), then remove a chip: the right one must go.
+    #[gpui_kit::test]
+    async fn multi_select_search_then_remove_chip(cx: &mut TestAppContext) {
+        let (handle, view) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("artists-field", cx);
+            window.input("Fo", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(artist_values(&view, cx), ["Ada", "Cy", "Fox"]);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("chip-x", 1usize), cx); // Cy
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(artist_values(&view, cx), ["Ada", "Fox"]);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("chip-x", 1usize), cx); // Fox
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(artist_values(&view, cx), ["Ada"]);
     }
 
     #[gpui_kit::test]
@@ -1129,8 +1228,22 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        let value = view.read_with(cx, |g, cx| g.album.read(cx).selected_value());
+        let (value, title, is_new) = view.read_with(cx, |g, cx| {
+            let state = g.album.read(cx);
+            let (_, item) = state.selection()[0].clone();
+            (
+                state.selected_value(),
+                SearchableListItem::title(&item),
+                item.is_new,
+            )
+        });
         assert_eq!(value.as_deref(), Some("Brand New"));
+        assert_eq!(
+            title.as_ref(),
+            "Brand New",
+            "closed trigger shows the plain value"
+        );
+        assert!(is_new);
     }
 
     #[gpui_kit::test]
@@ -1156,6 +1269,18 @@ mod tests {
             assert_eq!(window.within("dialog").find("save").disabled(), Some(true));
             assert_eq!(
                 window.within("dialog").find("cancel").disabled(),
+                Some(true)
+            );
+            // Input reports no `disabled` state to tests; check behaviour instead.
+            window.within("dialog").click("name", cx);
+            window.within("dialog").input("xyz", cx);
+            assert_eq!(window.within("dialog").find("name").value(), Some("fail"));
+            assert_eq!(
+                window.within("dialog").find("single").disabled(),
+                Some(true)
+            );
+            assert_eq!(
+                window.within("edit-tabs").find(1usize).disabled(),
                 Some(true)
             );
         })
@@ -1242,6 +1367,69 @@ mod tests {
         })
         .await;
         assert!(super::MENU_CLICKS.load(Ordering::SeqCst) > before);
+    }
+
+    #[gpui_kit::test]
+    async fn dialog_tabs_switch_and_checkbox_toggles(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("open-dialog", cx);
+        })
+        .unwrap();
+        cx.wait_for(handle.into(), Duration::from_secs(2), |window, _| {
+            window.try_find("dialog").is_some()
+        })
+        .await;
+        cx.update_window(handle.into(), |_, window, cx| {
+            assert_eq!(
+                window.within("dialog").find("single").checked(),
+                Some(false)
+            );
+            window.within("dialog").click("single", cx);
+            window.render_frame(cx);
+            assert_eq!(window.within("dialog").find("single").checked(), Some(true));
+            window.within("edit-tabs").click(1usize, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.within("edit-tabs").find(1usize).selected(),
+                Some(true)
+            );
+            assert!(window.within("dialog").try_find("name").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn number_input_steps_with_arrow_key_and_checkbox_toggles(cx: &mut TestAppContext) {
+        use gpui_kit::Focusable as _;
+        let (handle, view) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let count = view.read(cx).count.clone();
+            count.focus_handle(cx).focus(window, cx);
+            window.render_frame(cx);
+            window.press("up", cx);
+            window.press("up", cx);
+            assert_eq!(count.read(cx).value().as_ref(), "5");
+            window.click("agree", cx);
+        })
+        .unwrap();
+        assert!(!view.read_with(cx, |g, _| g.agree));
+    }
+
+    #[gpui_kit::test]
+    async fn table_row_right_click_opens_context_menu(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(("row", 1usize), cx);
+        })
+        .unwrap();
+        cx.wait_for(handle.into(), Duration::from_secs(1), |window, _| {
+            window.try_find("popup-menu").is_some()
+        })
+        .await;
     }
 
     #[gpui_kit::test]
