@@ -9,7 +9,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 - [x] 1.3 Add `gpui-kit` pinned to an exact version and commit `Cargo.lock`; verify `cargo run -p leaks-manager` opens an empty window titled "Leaks Manager" on Linux
 - [ ] 1.4 Read the pinned GPUI Kit version's documentation (installing the kit's agent skill is optional and needs the user's go-ahead), then build a throwaway gallery view exercising every row of the component table in design.md decision 3 plus: external file drop yielding paths, native open-file prompt filtered to images, native confirm prompt, image loaded from a filesystem path, reveal-in-file-manager; verify each works and write the component chosen for each row (or "hand-built") into design.md
 - [ ] 1.5 **(macOS)** Build and run the gallery on a Mac; verify the window, file drop and file prompt behave the same
-- [ ] 1.6 Add a "Rust port (in progress)" section to `README.md` with prerequisites and `cargo` commands; verify a clean clone builds by following it
+- [x] 1.6 Add a "Rust port (in progress)" section to `README.md` with prerequisites and `cargo` commands; verify a clean clone builds by following it
 
 ## 2. Core: storage
 
