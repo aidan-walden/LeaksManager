@@ -147,7 +147,11 @@ impl Render for SongsView {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("{count} songs")),
+                            .child(if count == 1 {
+                                "1 song".to_string()
+                            } else {
+                                format!("{count} songs")
+                            }),
                     )
                     .child(
                         Pagination::new("pages")
