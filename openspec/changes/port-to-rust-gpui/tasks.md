@@ -53,7 +53,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 - [x] 6.1 Implement startup (resolve data directory, open database, migrate, build `Library`, open the main window) and a fatal-error window for a dirty migration state; verify the app starts on a fresh directory and on a copy of an existing `local.db`
 - [x] 6.2 Implement the `LibraryState` snapshot entity with `reload()` and the action helper that runs core calls on the background executor, reloads afterwards and shows a notification naming the action on error; verify with a headless test that a failing action produces a notification and still reloads
 - [x] 6.3 Build the shell: collapsible sidebar with Library and Application groups, current-section highlight, header with sidebar toggle, system light and dark appearance; verify by switching sections and toggling the OS appearance
-- [ ] 6.4 Build the settings dialog (three options, Apple Music option disabled with a note away from macOS, save with confirmation toast); verify a saved option survives a restart
+- [x] 6.4 Build the settings dialog (three options, Apple Music option disabled with a note away from macOS, save with confirmation toast); verify a saved option survives a restart
 - [ ] 6.5 Implement window lifecycle: quit on close on Linux; **(macOS)** stay running and reopen on activation; verify on each platform
 
 ## 7. App: library views and dialogs
@@ -67,7 +67,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 - [x] 7.7 Build the Producers grid and producer dialog (alias rows with artist restrictions, blank aliases dropped, tag rewrite only on rename) and producer delete; verify the duplicate-alias error appears as a notification with the dialog still open
 - [x] 7.8 Port `SongImportController` to `import_flow.rs` as a GPUI-free state machine with its five tests and the artist-mapping coercion tests; verify `cargo test -p leaks-manager import_flow` passes
 - [ ] 7.9 Wire file drop on the Songs view and on album cards (audio only) to the import flow, and build the artwork-choice and artist-mapping dialogs; verify each scenario in the song-import spec by hand with real files
-- [ ] 7.10 Port the sync-state transitions with their test and build the sync prompt card (unsynced notice, Sync, Dismiss, progress, error with retry, result toasts) including the "open Apple Music?" prompt; verify the state test passes and, on Linux, that the card never appears
+- [x] 7.10 Port the sync-state transitions with their test and build the sync prompt card (unsynced notice, Sync, Dismiss, progress, error with retry, result toasts) including the "open Apple Music?" prompt; verify the state test passes and, on Linux, that the card never appears
 - [ ] 7.11 **(macOS)** Run a real sync: add a new song, edit a synced song, remove a song from its album; verify the tracks in Apple Music match and the prompt clears
 
 ## 8. Packaging
