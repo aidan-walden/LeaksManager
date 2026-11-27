@@ -4023,8 +4023,10 @@ dependencies = [
 name = "leaks-manager"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
  "gpui-kit",
  "leaks-core",
+ "tempfile",
 ]
 
 [[package]]

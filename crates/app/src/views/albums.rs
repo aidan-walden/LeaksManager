@@ -1,0 +1,36 @@
+//! Albums section (task 7.5, 7.9).
+//!
+//! Placeholder: the shell already creates this view with [`AlbumsView::new`] and
+//! renders it when the section is selected. Replace the body; keep the
+//! constructor signature (add fields freely).
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+
+use crate::state::LibraryState;
+
+pub struct AlbumsView {
+    state: Entity<LibraryState>,
+    _observe: Subscription,
+}
+
+impl AlbumsView {
+    pub fn new(state: Entity<LibraryState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Re-render whenever the snapshot reloads.
+        let _observe = cx.observe(&state, |_, _, cx| cx.notify());
+        Self { state, _observe }
+    }
+}
+
+impl Render for AlbumsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let data = self.state.read(cx).data();
+        let count = data.albums.len();
+        div()
+            .id("albums-view")
+            .test_support()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(format!("{count} albums"))
+    }
+}
