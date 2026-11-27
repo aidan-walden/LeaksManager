@@ -84,7 +84,14 @@ impl Render for ArtistsView {
                         move |_, window, cx| open_artist_dialog(state.clone(), window, cx),
                     ),
                 ))
-                .child(h_flex().mt_4().flex_wrap().items_start().gap_4().children(cards)),
+                .child(
+                    h_flex()
+                        .mt_4()
+                        .flex_wrap()
+                        .items_start()
+                        .gap_4()
+                        .children(cards),
+                ),
         )
     }
 }

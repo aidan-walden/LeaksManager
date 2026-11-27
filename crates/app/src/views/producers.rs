@@ -167,7 +167,14 @@ impl Render for ProducersView {
                             }),
                     ),
                 )
-                .child(h_flex().mt_4().flex_wrap().items_start().gap_4().children(cards)),
+                .child(
+                    h_flex()
+                        .mt_4()
+                        .flex_wrap()
+                        .items_start()
+                        .gap_4()
+                        .children(cards),
+                ),
         )
     }
 }
