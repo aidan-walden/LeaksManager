@@ -1,0 +1,8 @@
+[package]
+name = "leaks-manager"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+gpui-kit = "=0.11.0"
+leaks-core = { version = "0.1.0", path = "../core" }
