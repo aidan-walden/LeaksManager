@@ -74,7 +74,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 
 - [ ] 8.1 **(macOS)** Confirm the data directory earlier releases use by inspecting an existing install, and set the constant; verify the new app opens that library with no import step
 - [ ] 8.2 **(macOS)** Configure bundling to produce `Leaks Manager.app` and a `.dmg`; verify the app launches from the mounted image on a Mac without Rust installed
-- [ ] 8.3 Build a release binary on Linux and run it from an empty directory; verify it starts with no files beside it and creates its library under the XDG data directory
+- [x] 8.3 Build a release binary on Linux and run it from an empty directory; verify it starts with no files beside it and creates its library under the XDG data directory
 
 ## 9. Cutover
 
