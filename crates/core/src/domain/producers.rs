@@ -1,16 +1,18 @@
 //! Producers, aliases and filename matching. Port of `electron/domain/producers.ts`.
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::LazyLock;
+use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::models::{
-    AliasInput, CreateProducerInput, Producer, ProducerAlias, ProducerAliasWithArtists,
-    ProducerWithAliases, UpdateProducerInput,
+    AliasInput, BatchResult, CreateProducerInput, Producer, ProducerAlias,
+    ProducerAliasWithArtists, ProducerWithAliases, UpdateProducerInput,
 };
 use super::rows::{now, row_to_producer};
+use super::tags::{TagWriteOptions, write_songs_metadata};
 use crate::error::{Error, Result};
 
 /// A flat producer-matching term: a producer name or one of its aliases.
@@ -97,10 +99,8 @@ pub fn create_producer_with_aliases(
 /// Updates the name and replaces the whole alias list.
 ///
 /// The caller is responsible for re-tagging the producer's songs afterwards
-/// (the Electron renderer calls `WriteProducerMetadata` after this).
-// TODO(4.5): the tag rewrite after a rename is `write_producer_metadata` below:
-// it must write tags for every song in `producer_song_ids(db, id)` via the
-// batch song-metadata writer and return its BatchResult.
+/// (the Electron renderer calls `WriteProducerMetadata` after this): see
+/// [`write_producer_metadata`].
 pub fn update_producer_with_aliases(
     db: &Connection,
     input: &UpdateProducerInput,
@@ -301,10 +301,25 @@ pub fn producer_song_ids(db: &Connection, producer_id: i64) -> Result<Vec<i64>> 
     Ok(ids)
 }
 
-// TODO(4.5): port `writeProducerMetadata(db, staticPath, producerId) -> BatchResult`
-// as `write_producer_metadata`: call the batch song-metadata writer
-// (`writeSongsMetadata`) with `producer_song_ids(db, producer_id)`. The UI
-// calls it after `update_producer_with_aliases` so a rename rewrites tags.
+/// Writes tags to every song by a producer (re-tagging so each file reflects
+/// current state). The UI calls it after `update_producer_with_aliases` so a
+/// rename rewrites tags.
+pub fn write_producer_metadata(
+    db: &Mutex<Connection>,
+    static_path: &Path,
+    producer_id: i64,
+) -> Result<BatchResult> {
+    let song_ids = {
+        let conn = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        producer_song_ids(&conn, producer_id)?
+    };
+    Ok(write_songs_metadata(
+        db,
+        static_path,
+        &song_ids,
+        TagWriteOptions::default(),
+    ))
+}
 
 pub fn match_producers_from_filename(
     db: &Connection,

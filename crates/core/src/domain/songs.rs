@@ -14,6 +14,7 @@ use super::models::{
 use super::rows::{
     ARTIST_COLS, SONG_COLS, now, qualify, row_to_artist, row_to_producer, row_to_song,
 };
+use super::settings::get_settings;
 use crate::error::{Error, Result};
 use crate::files::cleanup_files;
 
@@ -99,8 +100,10 @@ pub fn get_song_readable(db: &Connection, song_id: i64) -> Result<Option<SongRea
 /// An `album_name` resolves or creates the album (see
 /// [`resolve_or_create_album`]) and overrides `album_id`. Artists and producers
 /// are always replaced.
-// TODO(4.5): as in TS (`UpdateSong` IPC), this writes no tags; the caller must
-// write the song's tags after the save and report a failure without undoing it.
+///
+/// As in TS (`UpdateSong` IPC), this writes no tags; the caller writes them
+/// afterwards with [`super::tags::write_song_metadata`] and reports a failure
+/// without undoing the save.
 pub fn update_song(db: &Connection, input: &UpdateSongInput) -> Result<Option<SongReadable>> {
     let ts = now();
 
@@ -231,25 +234,20 @@ pub fn get_producers_for_song(db: &Connection, song_id: i64) -> Result<Vec<Produ
 }
 
 /// The album name that a song's tags and its Apple Music track carry. A song
-/// with no album becomes its own single when `automatically_make_singles`
-/// (the setting of that name) is on.
-///
-/// The TS reads the setting itself via `getSettings`; settings are ported
-/// separately (task 3.6), so the caller passes it in.
-pub fn effective_album_name(song: &SongReadable, automatically_make_singles: bool) -> String {
+/// with no album becomes its own single when that setting is on.
+pub fn effective_album_name(db: &Connection, song: &SongReadable) -> Result<String> {
     if let Some(album) = song.album.as_ref().filter(|a| !a.name.is_empty()) {
-        return album.name.clone();
+        return Ok(album.name.clone());
     }
-    if automatically_make_singles {
+    Ok(if get_settings(db)?.automatically_make_singles {
         format!("{} - Single", song.song.name)
     } else {
         String::new()
-    }
+    })
 }
 
-/// Ids of the songs on an album: the set `writeAlbumMetadata` rewrites.
-// TODO(4.5): `writeAlbumMetadata` writes tags to each of these songs (at most
-// four at a time) and returns a `BatchResult` counting the failures.
+/// Ids of the songs on an album: the set `writeAlbumMetadata`
+/// ([`super::tags::write_album_metadata`]) rewrites.
 pub fn album_song_ids(db: &Connection, album_id: i64) -> Result<Vec<i64>> {
     let mut stmt = db.prepare("SELECT id FROM songs WHERE album_id = ?")?;
     let ids = stmt
@@ -260,11 +258,11 @@ pub fn album_song_ids(db: &Connection, album_id: i64) -> Result<Vec<i64>> {
 
 /// Database part of `deleteAlbumAndClearTags`: deletes the album and returns
 /// the ids of its former songs, whose files must then stop carrying its tags.
+/// The whole workflow, including that tag rewrite, is
+/// [`super::tags::delete_album_and_clear_tags`].
 pub fn delete_album_and_clear_tags(db: &Connection, album_id: i64) -> Result<Vec<i64>> {
     let song_ids = album_song_ids(db, album_id)?;
     delete_album(db, album_id)?;
-    // TODO(4.5): rewrite each of `song_ids` with `clearAlbumTags: true` (at most
-    // four at a time) and return a `BatchResult` counting the failures.
     Ok(song_ids)
 }
 
@@ -274,7 +272,8 @@ mod tests {
     use crate::db;
     use crate::domain::albums::create_album;
     use crate::domain::artists::create_artist;
-    use crate::domain::models::{CreateAlbumInput, CreateArtistInput};
+    use crate::domain::models::{CreateAlbumInput, CreateArtistInput, UpdateSettingsInput};
+    use crate::domain::settings::update_settings;
     use crate::paths::ensure_data_dirs;
 
     fn setup() -> Connection {
@@ -694,10 +693,26 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(effective_album_name(&on_album, true), "Blue");
-        assert_eq!(effective_album_name(&on_album, false), "Blue");
-        assert_eq!(effective_album_name(&loose, true), "Solo Track - Single");
-        assert_eq!(effective_album_name(&loose, false), "");
+        let singles = |on: bool| {
+            update_settings(
+                &db,
+                &UpdateSettingsInput {
+                    automatically_make_singles: Some(on),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        };
+
+        singles(true);
+        assert_eq!(effective_album_name(&db, &on_album).unwrap(), "Blue");
+        assert_eq!(
+            effective_album_name(&db, &loose).unwrap(),
+            "Solo Track - Single"
+        );
+        singles(false);
+        assert_eq!(effective_album_name(&db, &on_album).unwrap(), "Blue");
+        assert_eq!(effective_album_name(&db, &loose).unwrap(), "");
     }
 
     #[test]
