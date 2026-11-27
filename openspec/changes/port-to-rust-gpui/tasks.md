@@ -28,7 +28,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 - [x] 3.3 Port `albums.ts` (create with at-least-one-artist rule, update, delete, summaries with song count, find by name, resolve-or-create with ordered artist match, single flag and artwork inheritance, set artwork from a file path) with `albums.test.ts` and resolve-or-create tests for each scenario in the library-management spec; verify they pass
 - [x] 3.4 Port `songs.ts` CRUD and reads (create, full-state update, delete with file cleanup, paged list newest first, count, readable song with ordered artists and producers) with the CRUD tests from `songs.test.ts`; verify they pass
 - [x] 3.5 Port `producers.ts` (create, update with alias replacement, delete, list with aliases, alias uniqueness, pattern loading, `match_patterns` using an explicit ASCII word boundary) with `producers.test.ts`; verify they pass, including a test with a non-ASCII filename
-- [ ] 3.6 Port `settings.ts` (lazy singleton row, partial update, Apple Music forced off away from macOS) and `initial-data.ts` (snapshot and unsynced check) with their tests; verify they pass
+- [x] 3.6 Port `settings.ts` (lazy singleton row, partial update, Apple Music forced off away from macOS) and `initial-data.ts` (snapshot and unsynced check) with their tests; verify they pass
 - [ ] 3.7 Add the `Library` facade that owns the connection mutex and data directory and exposes one method per former IPC handler; verify with a test that drives create-artist, create-album, and snapshot through it
 
 ## 4. Core: audio metadata
@@ -44,7 +44,7 @@ Tasks marked **(macOS)** need a Mac. Everything else can be done and verified on
 
 - [x] 5.1 Port `upload_and_extract_metadata` taking file paths (copy in, read tags with empty-metadata fallback, parse artists, flag unknown ones, link albums by tag unless a target album is given, count files with artwork); verify with the matching tests from `workflows.test.ts`
 - [x] 5.2 Port `create_songs_with_metadata` (artist mapping with create-new, album artist inheritance, artwork resolution, producer matching, settings-driven track number, per-file failure cleanup, tag write after creation); verify with the remaining `workflows.test.ts` tests
-- [ ] 5.3 Port `apple-music.ts` behind a script-runner trait: running check, open-and-wait, find by identifier then by name and artist, update, add, mark synced, per-song failure results; keep the AppleScript text and argv ordering unchanged; verify by porting `apple-music-sync.test.ts` with a stub runner and adding tests for a lookup error and a tag-write failure
+- [x] 5.3 Port `apple-music.ts` behind a script-runner trait: running check, open-and-wait, find by identifier then by name and artist, update, add, mark synced, per-song failure results; keep the AppleScript text and argv ordering unchanged; verify by porting `apple-music-sync.test.ts` with a stub runner and adding tests for a lookup error and a tag-write failure
 - [x] 5.4 Add a test that the metadata and artwork script builders place every text value in the argument list and none in the script source; verify it passes on Linux
 - [ ] 5.5 **(macOS)** Port `apple-music.test.ts` (real `osascript` with a hostile string) as a macOS-only test; verify it passes on a Mac
 
