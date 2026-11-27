@@ -30,8 +30,8 @@ cargo test -p leaks-manager                                  # unit + headless w
 | `views/sync_card.rs` | `SyncCard` (sidebar footer) + `sync_state.rs` | 7.10 |
 | `dialogs/settings.rs` | `open_settings_dialog` (called from the sidebar) | 6.4 |
 | `dialogs/song.rs` | `open_song_dialog(state, song, window, cx)` (called from the Songs row menu) | 7.4 |
-| `dialogs/{album,artist,producer}.rs` | empty (opened from their own views) | 7.5, 7.6, 7.7 |
-| `dialogs/{artwork_choice,artist_mapping}.rs` | empty | 7.9 |
+| `dialogs/{album,artist,producer}.rs` | create/edit dialogs, opened from their own views | 7.5, 7.6, 7.7 |
+| `dialogs/{artwork_choice,artist_mapping}.rs` | import dialogs, opened by `importer.rs` | 7.9 |
 | `importer.rs` | `start_import` (views call it with dropped audio paths) + `import_flow.rs`, `artist_mapping.rs` | 7.9 |
 | `paging.rs` | `clamp_songs_page` (used by `LibraryState`) | done |
 | `test_support.rs` | `TestApp::open(cx)` / `open_with(cx, seed)`: real shell over a temp `Library`. | foundation |
