@@ -98,6 +98,30 @@ Supported metadata writing target file formats:
 - M4A
 - OGG/Vorbis
 
+## Rust port (in progress)
+
+The app is being ported to a native Rust binary with a [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) interface (OpenSpec change `port-to-rust-gpui`). The Rust workspace lives beside the Electron code until the port is finished:
+
+- `crates/core` (`leaks-core`): database, domain logic, audio metadata, Apple Music, paths. No UI dependency.
+- `crates/app` (`leaks-manager`): the GPUI application.
+
+### Prerequisites
+
+- Rust stable via [rustup](https://rustup.rs) (`cargo --version` should work; make sure `~/.cargo/bin` is on your `PATH`).
+- macOS: Xcode command line tools.
+- Linux: a C toolchain and the libraries GPUI links against or loads at run time, plus a working Vulkan driver.
+  - Arch: `sudo pacman -S --needed base-devel clang libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2`
+  - Debian/Ubuntu: `sudo apt install build-essential clang libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan1 mesa-vulkan-drivers libfontconfig-dev libfreetype-dev`
+
+### Commands
+
+```bash
+cargo build                    # build the whole workspace
+cargo run -p leaks-manager     # run the GPUI app
+cargo test -p leaks-core       # core tests (no window or GPU needed)
+cargo test --workspace         # all Rust tests
+```
+
 ## Project Structure
 
 ```text
