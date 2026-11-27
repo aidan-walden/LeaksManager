@@ -13,12 +13,20 @@
 //! [`is_running`], ask with [`OPEN_PROMPT_TITLE`]/[`OPEN_PROMPT_MESSAGE`], and on
 //! acceptance call [`open_and_wait`]; on refusal fail with [`MUST_BE_OPEN_MESSAGE`].
 
+use std::path::Path;
 use std::process::Command;
 use std::thread::sleep;
 use std::time::Duration;
 
-use crate::domain::models::SongReadable;
+use rusqlite::{Connection, params};
+
+use crate::domain::models::{SongReadable, SyncItemResult, SyncResult, SyncStatus};
+use crate::domain::rows::now;
+use crate::domain::settings::{get_settings_for, is_mac};
+use crate::domain::songs::{effective_album_name, get_song_readable};
+use crate::domain::tags::{TagWriteOptions, write_song_metadata_internal};
 use crate::error::{Error, Result};
+use crate::paths::static_file_path;
 
 /// Error returned off macOS (`syncSongsToAppleMusic`'s platform check).
 pub const NOT_MACOS_MESSAGE: &str = "Apple Music sync is only available on macOS";
@@ -407,6 +415,195 @@ pub fn add_track(
         .to_string())
 }
 
+/// Writes a song's tags to its file before it is synced: `(db, static_path, song_id)`.
+pub type TagWriter<'a> = &'a dyn Fn(&Connection, &Path, i64) -> Result<()>;
+
+/// Syncs all unsynced songs to Apple Music, returning per-song results. Port of
+/// `syncSongsToAppleMusic`. A disabled import setting is a no-op. A single song's failure
+/// is captured in its result and does NOT mark that song synced.
+///
+/// This does not ask about opening Apple Music: the UI calls [`is_running`], asks, and
+/// calls [`open_and_wait`] first (design decision 9).
+pub fn sync(
+    conn: &Connection,
+    static_path: &Path,
+    runner: &dyn ScriptRunner,
+) -> Result<SyncResult> {
+    sync_with(
+        conn,
+        static_path,
+        runner,
+        is_mac(),
+        &|db, static_path, song_id| {
+            write_song_metadata_internal(db, static_path, song_id, TagWriteOptions::default())
+        },
+    )
+}
+
+/// [`sync`] with the platform and the tag write injected, for tests.
+pub fn sync_with(
+    conn: &Connection,
+    static_path: &Path,
+    runner: &dyn ScriptRunner,
+    is_mac: bool,
+    write_tags: TagWriter<'_>,
+) -> Result<SyncResult> {
+    if !is_mac {
+        return Err(Error::msg(NOT_MACOS_MESSAGE));
+    }
+
+    let mut result = SyncResult {
+        total_songs: 0,
+        success_count: 0,
+        failure_count: 0,
+        added_count: 0,
+        updated_count: 0,
+        results: Vec::new(),
+        completed_at: now(),
+    };
+    if !get_settings_for(conn, is_mac)?.import_to_apple_music {
+        return Ok(result);
+    }
+
+    let ids = {
+        let mut stmt = conn.prepare("SELECT id FROM songs WHERE synced = 0 ORDER BY id")?;
+        stmt.query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    result.total_songs = ids.len();
+
+    for id in ids {
+        let item = sync_single_song(conn, static_path, runner, write_tags, id)?;
+        match item.status {
+            SyncStatus::Failed => result.failure_count += 1,
+            SyncStatus::Added => {
+                result.success_count += 1;
+                result.added_count += 1;
+            }
+            SyncStatus::Updated => {
+                result.success_count += 1;
+                result.updated_count += 1;
+            }
+        }
+        result.results.push(item);
+    }
+
+    Ok(result)
+}
+
+fn log_sync_error(song: &SongReadable, step: &str, err: &Error) {
+    eprintln!(
+        "[AppleMusicSync] song_id={} song={:?} step={step} error={err}",
+        song.song.id, song.song.name
+    );
+}
+
+/// Any per-song failure returns a "failed" item and leaves the song dirty, so a later sync
+/// retries it. Only a database error while loading the song is returned as `Err`, as the
+/// TypeScript `getSongReadable` threw out of the whole sync.
+fn sync_single_song(
+    conn: &Connection,
+    static_path: &Path,
+    runner: &dyn ScriptRunner,
+    write_tags: TagWriter<'_>,
+    song_id: i64,
+) -> Result<SyncItemResult> {
+    let Some(song) = get_song_readable(conn, song_id)? else {
+        eprintln!("[AppleMusicSync] song_id={song_id} step=load_song error=song not found");
+        return Ok(SyncItemResult {
+            song_id,
+            song_name: String::new(),
+            status: SyncStatus::Failed,
+            apple_music_id: None,
+            error_message: Some("Failed to load song details".to_string()),
+        });
+    };
+    let failed = |step: &str, message: &str, err: Error, apple_music_id: Option<String>| {
+        log_sync_error(&song, step, &err);
+        SyncItemResult {
+            song_id,
+            song_name: song.song.name.clone(),
+            status: SyncStatus::Failed,
+            apple_music_id,
+            error_message: Some(format!("{message}: {err}")),
+        }
+    };
+
+    if let Err(err) = write_tags(conn, static_path, song.song.id) {
+        return Ok(failed(
+            "write_metadata",
+            "Failed to write source metadata",
+            err,
+            None,
+        ));
+    }
+
+    let mut apple_music_id = match find_existing_track(runner, &song) {
+        Ok(id) => id,
+        Err(err) => return Ok(failed("find_track", "Failed to look up track", err, None)),
+    };
+    let status = if apple_music_id.is_empty() {
+        SyncStatus::Added
+    } else {
+        SyncStatus::Updated
+    };
+
+    if status == SyncStatus::Updated {
+        let updated = (|| {
+            let album_name = effective_album_name(conn, &song)?;
+            let artwork = artwork_rel_path(&song)
+                .map(|rel| static_file_path(static_path, rel))
+                .transpose()?;
+            let artwork = artwork.as_ref().map(|p| p.to_string_lossy());
+            update_track(
+                runner,
+                &apple_music_id,
+                &song,
+                &album_name,
+                artwork.as_deref(),
+            )
+        })();
+        if let Err(err) = updated {
+            return Ok(failed("update_track", "Failed to update track", err, None));
+        }
+    } else {
+        let added = (|| {
+            let album_name = effective_album_name(conn, &song)?;
+            let file_path = static_file_path(static_path, &song.song.filepath)?;
+            add_track(runner, &file_path.to_string_lossy(), &song, &album_name)
+        })();
+        match added {
+            Ok(id) => apple_music_id = id,
+            Err(err) => return Ok(failed("add_track", "Failed to add track", err, None)),
+        }
+    }
+
+    if let Err(err) = mark_song_synced(conn, song_id, &apple_music_id) {
+        return Ok(failed(
+            "mark_synced",
+            "Failed to mark as synced",
+            err,
+            Some(apple_music_id),
+        ));
+    }
+
+    Ok(SyncItemResult {
+        song_id,
+        song_name: song.song.name.clone(),
+        status,
+        apple_music_id: Some(apple_music_id),
+        error_message: None,
+    })
+}
+
+fn mark_song_synced(conn: &Connection, song_id: i64, apple_music_id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE songs SET synced = 1, apple_music_id = ?, updated_at = ? WHERE id = ?",
+        params![apple_music_id, now(), song_id],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +642,8 @@ mod tests {
         running_checks: Cell<u32>,
         open_error: Option<&'static str>,
         opened: Cell<bool>,
+        /// The name-and-artist lookup errors for the song with this name.
+        fail_find_for: Option<&'static str>,
     }
 
     impl FakeMusic {
@@ -464,6 +663,9 @@ mod tests {
         fn run_script(&self, script: &str, args: &[String]) -> Result<String> {
             let step = script_step(script);
             self.calls.borrow_mut().push((step, args.to_vec()));
+            if step == Step::Find && self.fail_find_for.is_some_and(|name| args[0] == name) {
+                return Err(Error::msg(TIMEOUT));
+            }
             let result = match step {
                 Step::Verify => self.verify,
                 Step::Find => self.find,
@@ -596,7 +798,7 @@ mod tests {
 
     #[test]
     fn update_sends_the_album_name_it_is_given() {
-        // The DB half (album deleted → effective album name) waits for the sync loop.
+        // The DB half (album deleted → effective album name) is in the sync-loop tests.
         for expected in ["", "Song - Single"] {
             let music = FakeMusic::default();
             update_track(&music, "OLDID", &song(), expected, None).unwrap();
@@ -623,6 +825,390 @@ mod tests {
         s.song.apple_music_id = Some(String::new());
         find_existing_track(&music, &s).unwrap();
         assert_eq!(music.steps(), vec![Step::Find]);
+    }
+
+    // --- Ported from apple-music-sync.test.ts: the full sync loop on a real DB ---
+
+    use crate::db;
+    use crate::domain::albums::{create_album, delete_album};
+    use crate::domain::artists::create_artist;
+    use crate::domain::models::{CreateAlbumInput, CreateArtistInput, CreateSongInput};
+    use crate::domain::settings::get_settings_for;
+    use crate::domain::songs::create_song;
+    use crate::domain::tags::build_song_tags;
+
+    const STATIC: &str = "/static";
+
+    struct Fixture {
+        db: Connection,
+        artist_id: i64,
+        song_id: i64,
+    }
+
+    /// The TS `beforeEach`: a migrated DB with one dirty song "Song" by "Artist" whose
+    /// saved Apple Music id is OLDID.
+    fn fixture() -> Fixture {
+        let db = db::open_in_memory().unwrap();
+        db::migrate(&db).unwrap();
+        let artist_id = create_artist(
+            &db,
+            &CreateArtistInput {
+                name: "Artist".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id;
+        let song_id = add_song(&db, artist_id, "Song");
+        db.execute(
+            "UPDATE songs SET apple_music_id = 'OLDID', synced = 0 WHERE id = ?",
+            [song_id],
+        )
+        .unwrap();
+        Fixture {
+            db,
+            artist_id,
+            song_id,
+        }
+    }
+
+    fn add_song(db: &Connection, artist_id: i64, name: &str) -> i64 {
+        create_song(
+            db,
+            &CreateSongInput {
+                name: name.into(),
+                filepath: format!("uploads/songs/{}.mp3", name.to_lowercase()),
+                artist_ids: vec![artist_id],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    /// The TS mocks only `writeMetadata`: the tags are still built from the DB.
+    fn build_tags_only(db: &Connection, static_path: &Path, song_id: i64) -> Result<()> {
+        build_song_tags(db, static_path, song_id, TagWriteOptions::default()).map(|_| ())
+    }
+
+    fn run_sync(f: &Fixture, music: &FakeMusic) -> SyncResult {
+        sync_with(&f.db, Path::new(STATIC), music, true, &build_tags_only).unwrap()
+    }
+
+    fn row(db: &Connection, song_id: i64) -> (i64, Option<String>) {
+        db.query_row(
+            "SELECT synced, apple_music_id FROM songs WHERE id = ?",
+            [song_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    fn assert_fails_without_adding(music: FakeMusic) {
+        let f = fixture();
+
+        let result = run_sync(&f, &music);
+
+        assert_eq!(result.failure_count, 1);
+        assert_eq!(result.results[0].status, SyncStatus::Failed);
+        let message = result.results[0].error_message.as_deref().unwrap();
+        assert!(message.contains("timed out"), "{message}");
+        assert!(
+            message.starts_with("Failed to look up track: "),
+            "{message}"
+        );
+        assert!(!music.steps().contains(&Step::Add));
+        assert_eq!(row(&f.db, f.song_id), (0, Some("OLDID".into())));
+    }
+
+    #[test]
+    fn sync_fails_without_adding_a_track_when_verify_errors() {
+        assert_fails_without_adding(FakeMusic {
+            verify: Some(Err(TIMEOUT)),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn sync_fails_without_adding_a_track_when_find_errors() {
+        assert_fails_without_adding(FakeMusic {
+            verify: Some(Ok("false")),
+            find: Some(Err(TIMEOUT)),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn sync_adds_a_track_when_both_lookups_succeed_and_find_nothing() {
+        let f = fixture();
+        let music = FakeMusic {
+            verify: Some(Ok("false")),
+            find: Some(Ok("")),
+            add: Some(Ok("NEWID")),
+            ..Default::default()
+        };
+
+        let result = run_sync(&f, &music);
+
+        assert_eq!(result.results[0].status, SyncStatus::Added);
+        assert_eq!(result.results[0].apple_music_id.as_deref(), Some("NEWID"));
+        assert_eq!(row(&f.db, f.song_id), (1, Some("NEWID".into())));
+        assert_eq!(
+            (
+                result.total_songs,
+                result.success_count,
+                result.added_count,
+                result.updated_count,
+                result.failure_count
+            ),
+            (1, 1, 1, 0, 0)
+        );
+        assert_eq!(
+            music.args_of(Step::Add).unwrap(),
+            vec!["/static/uploads/songs/song.mp3", "Song", "Artist", ""]
+        );
+    }
+
+    fn assert_album_after_delete(make_singles: i64, expected_album: &str) {
+        let f = fixture();
+        let album = create_album(
+            &f.db,
+            &CreateAlbumInput {
+                name: "Gone".into(),
+                artist_ids: vec![f.artist_id],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        f.db.execute(
+            "UPDATE songs SET album_id = ? WHERE id = ?",
+            [album.id, f.song_id],
+        )
+        .unwrap();
+        get_settings_for(&f.db, true).unwrap();
+        f.db.execute(
+            "UPDATE settings SET automatically_make_singles = ?",
+            [make_singles],
+        )
+        .unwrap();
+        delete_album(&f.db, album.id).unwrap();
+        let music = FakeMusic {
+            verify: Some(Ok("true")),
+            ..Default::default()
+        };
+
+        run_sync(&f, &music);
+
+        assert_eq!(
+            music.args_of(Step::Update).unwrap(),
+            vec!["OLDID", "Song", "Artist", expected_album]
+        );
+    }
+
+    #[test]
+    fn sync_clears_the_album_of_a_track_after_its_album_is_deleted() {
+        assert_album_after_delete(0, "");
+    }
+
+    #[test]
+    fn sync_sets_the_single_name_of_a_track_after_its_album_is_deleted() {
+        assert_album_after_delete(1, "Song - Single");
+    }
+
+    #[test]
+    fn sync_updates_the_saved_track_when_verify_finds_it() {
+        let f = fixture();
+        let music = FakeMusic {
+            verify: Some(Ok("true")),
+            ..Default::default()
+        };
+
+        let result = run_sync(&f, &music);
+
+        assert_eq!(result.results[0].status, SyncStatus::Updated);
+        assert_eq!(result.results[0].apple_music_id.as_deref(), Some("OLDID"));
+        assert_eq!(music.steps(), vec![Step::Verify, Step::Update]);
+        assert_eq!(row(&f.db, f.song_id), (1, Some("OLDID".into())));
+        assert_eq!(
+            (
+                result.success_count,
+                result.updated_count,
+                result.added_count
+            ),
+            (1, 1, 0)
+        );
+    }
+
+    // --- Added: platform, settings gate, per-song failures ---
+
+    #[test]
+    fn sync_refuses_off_macos() {
+        let f = fixture();
+        let music = FakeMusic::default();
+        let err = sync_with(&f.db, Path::new(STATIC), &music, false, &build_tags_only).unwrap_err();
+        assert_eq!(err.to_string(), NOT_MACOS_MESSAGE);
+        assert!(music.steps().is_empty());
+    }
+
+    #[test]
+    fn sync_is_a_no_op_when_import_is_disabled() {
+        let f = fixture();
+        get_settings_for(&f.db, true).unwrap();
+        f.db.execute("UPDATE settings SET import_to_apple_music = 0", [])
+            .unwrap();
+        let music = FakeMusic::default();
+
+        let result = run_sync(&f, &music);
+
+        assert_eq!(result.total_songs, 0);
+        assert!(result.results.is_empty());
+        assert!(music.steps().is_empty());
+        assert_eq!(row(&f.db, f.song_id).0, 0);
+    }
+
+    #[test]
+    fn sync_skips_synced_songs() {
+        let f = fixture();
+        f.db.execute("UPDATE songs SET synced = 1", []).unwrap();
+        let music = FakeMusic::default();
+        let result = run_sync(&f, &music);
+        assert_eq!(result.total_songs, 0);
+        assert!(music.steps().is_empty());
+    }
+
+    #[test]
+    fn a_lookup_error_fails_one_song_and_the_next_still_syncs() {
+        let f = fixture();
+        let other = add_song(&f.db, f.artist_id, "Other");
+        let music = FakeMusic {
+            verify: Some(Ok("false")),
+            add: Some(Ok("NEWID")),
+            fail_find_for: Some("Song"),
+            ..Default::default()
+        };
+
+        let result = run_sync(&f, &music);
+
+        assert_eq!(
+            (result.total_songs, result.failure_count, result.added_count),
+            (2, 1, 1)
+        );
+        assert_eq!(result.results[0].song_id, f.song_id);
+        assert_eq!(result.results[0].song_name, "Song");
+        assert_eq!(
+            result.results[0].error_message.as_deref(),
+            Some("Failed to look up track: AppleEvent timed out (-1712)")
+        );
+        assert_eq!(result.results[1].song_id, other);
+        assert_eq!(result.results[1].status, SyncStatus::Added);
+        // Only the second song was added.
+        let adds: Vec<_> = music
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(s, _)| *s == Step::Add)
+            .map(|(_, a)| a[1].clone())
+            .collect();
+        assert_eq!(adds, vec!["Other"]);
+        assert_eq!(row(&f.db, f.song_id), (0, Some("OLDID".into())));
+        assert_eq!(row(&f.db, other), (1, Some("NEWID".into())));
+    }
+
+    #[test]
+    fn a_tag_write_failure_fails_one_song_and_the_next_still_syncs() {
+        let f = fixture();
+        let other = add_song(&f.db, f.artist_id, "Other");
+        let bad = f.song_id;
+        let write = move |db: &Connection, sp: &Path, id: i64| -> Result<()> {
+            if id == bad {
+                Err(Error::msg("disk full"))
+            } else {
+                build_tags_only(db, sp, id)
+            }
+        };
+        let music = FakeMusic {
+            find: Some(Ok("")),
+            add: Some(Ok("NEWID")),
+            ..Default::default()
+        };
+
+        let result = sync_with(&f.db, Path::new(STATIC), &music, true, &write).unwrap();
+
+        assert_eq!(
+            (
+                result.total_songs,
+                result.success_count,
+                result.failure_count
+            ),
+            (2, 1, 1)
+        );
+        assert_eq!(result.results[0].status, SyncStatus::Failed);
+        assert_eq!(
+            result.results[0].error_message.as_deref(),
+            Some("Failed to write source metadata: disk full")
+        );
+        assert_eq!(result.results[1].status, SyncStatus::Added);
+        // The failed song never reached Apple Music.
+        assert!(music.calls.borrow().iter().all(|(_, a)| a[0] != "OLDID"));
+        assert_eq!(row(&f.db, bad), (0, Some("OLDID".into())));
+        assert_eq!(row(&f.db, other), (1, Some("NEWID".into())));
+    }
+
+    #[test]
+    fn add_and_update_errors_are_reported_per_song() {
+        let f = fixture();
+        let music = FakeMusic {
+            verify: Some(Ok("true")),
+            update: Some(Err("boom")),
+            ..Default::default()
+        };
+        let result = run_sync(&f, &music);
+        assert_eq!(
+            result.results[0].error_message.as_deref(),
+            Some("Failed to update track: boom")
+        );
+        assert_eq!(result.results[0].apple_music_id, None);
+        assert_eq!(row(&f.db, f.song_id).0, 0);
+
+        let music = FakeMusic {
+            verify: Some(Ok("false")),
+            add: Some(Err("boom")),
+            ..Default::default()
+        };
+        let result = run_sync(&f, &music);
+        assert_eq!(
+            result.results[0].error_message.as_deref(),
+            Some("Failed to add track: boom")
+        );
+        assert_eq!(row(&f.db, f.song_id), (0, Some("OLDID".into())));
+    }
+
+    #[test]
+    fn a_mark_synced_failure_keeps_the_track_id_in_the_result() {
+        let f = fixture();
+        f.db.execute_batch(
+            "CREATE TRIGGER block_synced BEFORE UPDATE OF synced ON songs WHEN NEW.synced = 1
+             BEGIN SELECT RAISE(ABORT, 'locked'); END;",
+        )
+        .unwrap();
+        let music = FakeMusic {
+            verify: Some(Ok("true")),
+            ..Default::default()
+        };
+
+        let result = run_sync(&f, &music);
+
+        let item = &result.results[0];
+        assert_eq!(item.status, SyncStatus::Failed);
+        assert_eq!(item.apple_music_id.as_deref(), Some("OLDID"));
+        assert!(
+            item.error_message
+                .as_deref()
+                .unwrap()
+                .starts_with("Failed to mark as synced: "),
+            "{item:?}"
+        );
+        assert_eq!(row(&f.db, f.song_id).0, 0);
     }
 
     // --- Running check and open-and-wait ---
