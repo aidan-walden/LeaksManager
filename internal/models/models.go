@@ -253,7 +253,7 @@ type CreateSongsWithMetadataInput struct {
 	UseEmbeddedArtwork bool              `json:"useEmbeddedArtwork"`
 }
 
-// AlbumResolutionOpts tunes library.ResolveOrCreateAlbum.
+// AlbumResolutionOpts tunes how the library finds or creates an album by name.
 type AlbumResolutionOpts struct {
 	IsSingle                 bool
 	InheritArtworkFromSongID *int64
