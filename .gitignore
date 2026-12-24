@@ -77,13 +77,9 @@ dist-forge/
 graphify-out/
 
 # specs
-/specs/
+specs/
 .specify/
 
 .agents/
 .codex/
 .serena/
-
-# Rust
-target/
-dev-data/

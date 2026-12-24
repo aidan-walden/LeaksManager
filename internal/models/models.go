@@ -1,0 +1,260 @@
+// Package models holds the data types that cross the Go/renderer boundary.
+//
+// JSON contract: a nullable output field is a pointer without omitempty, so it serialises
+// as null. Output slices must never be nil, so they serialise as [] instead of null.
+// Optional input fields are pointers with omitempty: nil means the renderer left them out.
+package models
+
+type ArtworkData struct {
+	Data     string `json:"data"` // base64
+	MimeType string `json:"mimeType"`
+}
+
+type ExtractedMetadata struct {
+	Title       *string      `json:"title"`
+	Artist      *string      `json:"artist"`
+	Album       *string      `json:"album"`
+	Year        *int         `json:"year"`
+	Genre       *string      `json:"genre"`
+	TrackNumber *int         `json:"trackNumber"`
+	Duration    *float64     `json:"duration"` // seconds
+	Artwork     *ArtworkData `json:"artwork"`
+}
+
+type Artist struct {
+	ID              int64   `json:"id"`
+	Name            string  `json:"name"`
+	Image           *string `json:"image"`
+	CareerStartYear *int    `json:"careerStartYear"`
+	CareerEndYear   *int    `json:"careerEndYear"`
+	CreatedAt       int64   `json:"createdAt"`
+	UpdatedAt       int64   `json:"updatedAt"`
+}
+
+type Album struct {
+	ID          int64   `json:"id"`
+	Name        string  `json:"name"`
+	ArtworkPath *string `json:"artworkPath"`
+	Genre       *string `json:"genre"`
+	Year        *int    `json:"year"`
+	IsSingle    bool    `json:"isSingle"`
+	CreatedAt   int64   `json:"createdAt"`
+	UpdatedAt   int64   `json:"updatedAt"`
+}
+
+type AlbumWithArtists struct {
+	Album
+	Artists []Artist `json:"artists"`
+}
+
+type AlbumSummary struct {
+	AlbumWithArtists
+	SongCount int `json:"songCount"`
+}
+
+type Song struct {
+	ID           int64    `json:"id"`
+	Name         string   `json:"name"`
+	AlbumID      *int64   `json:"albumId"`
+	ArtworkPath  *string  `json:"artworkPath"`
+	Genre        *string  `json:"genre"`
+	Year         *int     `json:"year"`
+	TrackNumber  *int     `json:"trackNumber"`
+	Duration     *float64 `json:"duration"`
+	Filepath     string   `json:"filepath"`
+	AppleMusicID *string  `json:"appleMusicId,omitempty"`
+	CreatedAt    int64    `json:"createdAt"`
+	UpdatedAt    int64    `json:"updatedAt"`
+}
+
+type SongReadable struct {
+	Song
+	Artist    string     `json:"artist"` // artist names joined with ", "
+	Artists   []Artist   `json:"artists"`
+	Producers []Producer `json:"producers"`
+	Album     *Album     `json:"album"`
+}
+
+type SongProcessingResult struct {
+	SongID  int64  `json:"songId"`
+	Success bool   `json:"success"`
+	Error   string `json:"error,omitempty"`
+}
+
+type BatchResult struct {
+	SongsFailed int `json:"songsFailed"`
+}
+
+type SyncStatus string
+
+const (
+	SyncFailed  SyncStatus = "failed"
+	SyncAdded   SyncStatus = "added"
+	SyncUpdated SyncStatus = "updated"
+)
+
+type SyncItemResult struct {
+	SongID       int64      `json:"songId"`
+	SongName     string     `json:"songName"`
+	Status       SyncStatus `json:"status"`
+	AppleMusicID string     `json:"appleMusicId,omitempty"`
+	ErrorMessage string     `json:"errorMessage,omitempty"`
+}
+
+type SyncResult struct {
+	TotalSongs   int              `json:"totalSongs"`
+	SuccessCount int              `json:"successCount"`
+	FailureCount int              `json:"failureCount"`
+	AddedCount   int              `json:"addedCount"`
+	UpdatedCount int              `json:"updatedCount"`
+	Results      []SyncItemResult `json:"results"`
+	CompletedAt  int64            `json:"completedAt"`
+}
+
+type Producer struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+type ProducerAlias struct {
+	ID         int64   `json:"id"`
+	ProducerID int64   `json:"producerId"`
+	Alias      string  `json:"alias"`
+	CreatedAt  int64   `json:"createdAt"`
+	ArtistIDs  []int64 `json:"artistIds"` // empty means the alias applies to every artist
+}
+
+type ProducerWithAliases struct {
+	Producer
+	Aliases []ProducerAlias `json:"aliases"`
+}
+
+type Settings struct {
+	ID                       int64 `json:"id"`
+	ClearTrackNumberOnUpload bool  `json:"clearTrackNumberOnUpload"`
+	ImportToAppleMusic       bool  `json:"importToAppleMusic"`
+	AutomaticallyMakeSingles bool  `json:"automaticallyMakeSingles"`
+	UpdatedAt                int64 `json:"updatedAt"`
+}
+
+type InitialData struct {
+	Songs              []SongReadable        `json:"songs"`
+	SongsCount         int                   `json:"songsCount"`
+	Albums             []AlbumSummary        `json:"albums"`
+	Artists            []Artist              `json:"artists"`
+	Producers          []ProducerWithAliases `json:"producers"`
+	Settings           Settings              `json:"settings"`
+	IsMac              bool                  `json:"isMac"`
+	SongsPerPage       int                   `json:"songsPerPage"`
+	HasUnsyncedChanges bool                  `json:"hasUnsyncedChanges"`
+}
+
+// --- Inputs ---
+
+type CreateArtistInput struct {
+	Name            string `json:"name"`
+	CareerStartYear *int   `json:"careerStartYear,omitempty"`
+	CareerEndYear   *int   `json:"careerEndYear,omitempty"`
+}
+
+type CreateAlbumInput struct {
+	Name      string  `json:"name"`
+	ArtistIDs []int64 `json:"artistIds"`
+	Year      *int    `json:"year,omitempty"`
+	Genre     *string `json:"genre,omitempty"`
+	IsSingle  bool    `json:"isSingle,omitempty"`
+}
+
+type UpdateAlbumInput struct {
+	ID        int64   `json:"id"`
+	Name      *string `json:"name,omitempty"`
+	Year      *int    `json:"year,omitempty"`
+	Genre     *string `json:"genre,omitempty"`
+	ArtistIDs []int64 `json:"artistIds"`
+}
+
+// CreateSongInput is internal: the renderer creates songs through CreateSongsWithMetadata.
+type CreateSongInput struct {
+	Name        string
+	Filepath    string
+	ArtistIDs   []int64
+	ProducerIDs []int64
+	AlbumID     *int64
+	ArtworkPath *string
+	Genre       *string
+	Year        *int
+	TrackNumber *int
+	Duration    *float64
+}
+
+type UpdateSongInput struct {
+	ID          int64   `json:"id"`
+	Name        *string `json:"name,omitempty"`
+	AlbumID     *int64  `json:"albumId,omitempty"`
+	AlbumName   *string `json:"albumName,omitempty"`
+	ArtistIDs   []int64 `json:"artistIds"`   // nil leaves the links alone; [] clears them
+	ProducerIDs []int64 `json:"producerIds"` // nil leaves the links alone; [] clears them
+	TrackNumber *int    `json:"trackNumber,omitempty"`
+	IsSingle    bool    `json:"isSingle,omitempty"`
+}
+
+type AliasInput struct {
+	Name      string  `json:"name"`
+	ArtistIDs []int64 `json:"artistIds"`
+}
+
+type CreateProducerInput struct {
+	Name    string       `json:"name"`
+	Aliases []AliasInput `json:"aliases"`
+}
+
+type UpdateProducerInput struct {
+	ID      int64        `json:"id"`
+	Name    string       `json:"name"`
+	Aliases []AliasInput `json:"aliases"`
+}
+
+type UpdateSettingsInput struct {
+	ClearTrackNumberOnUpload *bool `json:"clearTrackNumberOnUpload,omitempty"`
+	ImportToAppleMusic       *bool `json:"importToAppleMusic,omitempty"`
+	AutomaticallyMakeSingles *bool `json:"automaticallyMakeSingles,omitempty"`
+}
+
+// --- Import workflow ---
+
+type FileUpload struct {
+	Filename   string `json:"filename"`
+	Base64Data string `json:"base64Data"`
+}
+
+type SongImportDraft struct {
+	OriginalFilename   string            `json:"originalFilename"`
+	Filepath           string            `json:"filepath"`
+	Metadata           ExtractedMetadata `json:"metadata"`
+	ParsedArtists      []string          `json:"parsedArtists"`
+	HasUnmappedArtists bool              `json:"hasUnmappedArtists"`
+	AlbumID            *int64            `json:"albumId,omitempty"`
+}
+
+type UploadAndExtractResult struct {
+	FilesData        []SongImportDraft `json:"filesData"`
+	UnmappedArtists  []string          `json:"unmappedArtists"`
+	FilesWithArtwork int               `json:"filesWithArtwork"`
+}
+
+type CreateSongsWithMetadataInput struct {
+	FilesData []SongImportDraft `json:"filesData"`
+	// ArtistMapping maps a parsed artist name to an existing artist ID. A null ID means
+	// "create a new artist with this name".
+	ArtistMapping      map[string]*int64 `json:"artistMapping"`
+	AlbumID            *int64            `json:"albumId,omitempty"`
+	UseEmbeddedArtwork bool              `json:"useEmbeddedArtwork"`
+}
+
+// AlbumResolutionOpts tunes library.ResolveOrCreateAlbum.
+type AlbumResolutionOpts struct {
+	IsSingle                 bool
+	InheritArtworkFromSongID *int64
+}
