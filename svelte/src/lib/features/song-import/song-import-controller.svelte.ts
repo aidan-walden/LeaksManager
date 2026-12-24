@@ -134,7 +134,16 @@ export class SongImportController {
 	};
 
 	#waitForPendingCompletion(): Promise<number> {
-		this.#pendingCompletion ??= Promise.withResolvers<number>();
+		if (!this.#pendingCompletion) {
+			// Promise.withResolvers would need Safari 17.4, which older macOS versions lack.
+			let resolve!: PromiseWithResolvers<number>['resolve'];
+			let reject!: PromiseWithResolvers<number>['reject'];
+			const promise = new Promise<number>((res, rej) => {
+				resolve = res;
+				reject = rej;
+			});
+			this.#pendingCompletion = { promise, resolve, reject };
+		}
 		return this.#pendingCompletion.promise;
 	}
 

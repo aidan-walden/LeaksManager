@@ -10,9 +10,9 @@ tasks:
       - go build {{.PRODUCTION_FLAGS}} -ldflags="-w -s" -o {{.BIN_DIR}}/{{.APP_NAME}} .
     env:
       CGO_ENABLED: '1'
-      CGO_CFLAGS: -mmacosx-version-min=12.0
-      CGO_LDFLAGS: -mmacosx-version-min=12.0
-      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      CGO_CFLAGS: -mmacosx-version-min=13.3
+      CGO_LDFLAGS: -mmacosx-version-min=13.3
+      MACOSX_DEPLOYMENT_TARGET: '13.3'
 
   package:
     deps: [build]

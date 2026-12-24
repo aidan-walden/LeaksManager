@@ -19,7 +19,7 @@ const (
 // A song can't travel inside a method call: Wails rejects calls over 64 MiB, and base64
 // grows a file by a third. Each file arrives instead as a series of POSTs to
 // stagedUploadsPrefix + its upload ID. It takes several because WebView2 drops request
-// bodies over about 2 MB.
+// bodies over about 2 MB. A DELETE drops an upload that will not be imported.
 type stagedUploads struct {
 	mu    sync.Mutex
 	files map[string]*stagedFile
@@ -32,22 +32,26 @@ type stagedFile struct {
 }
 
 func (s *stagedUploads) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	id := strings.TrimPrefix(r.URL.Path, stagedUploadsPrefix)
 	if id == "" {
 		http.Error(w, "missing upload ID", http.StatusBadRequest)
 		return
 	}
-	chunk, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxChunkBytes))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	switch r.Method {
+	case http.MethodPost:
+		chunk, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxChunkBytes))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.add(id, chunk)
+	case http.MethodDelete:
+		s.discard(id)
+	default:
+		w.Header().Set("Allow", "POST, DELETE")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.add(id, chunk)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -77,4 +81,11 @@ func (s *stagedUploads) take(id string) (string, error) {
 	delete(s.files, id)
 	file.encoder.Close()
 	return file.data.String(), nil
+}
+
+// discard forgets an upload, if it is still held.
+func (s *stagedUploads) discard(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.files, id)
 }

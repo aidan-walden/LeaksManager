@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -20,7 +21,8 @@ type Service struct {
 	staticPath string
 	reveal     func(path string) error
 
-	staged stagedUploads
+	syncing sync.Mutex
+	staged  stagedUploads
 	// artwork holds the embedded art of files between the two import steps, by file path.
 	artwork sync.Map
 }
@@ -131,6 +133,12 @@ func (s *Service) ShowInFileExplorer(relPath string) error {
 // embedded artwork but leave out its data: the renderer never shows it, and sending the art
 // of a large import back in step two would exceed the 64 MiB that Wails allows per call.
 func (s *Service) UploadAndExtractMetadata(ctx context.Context, files []StagedUpload, albumID *int64) (models.UploadAndExtractResult, error) {
+	// If one file is missing, the import stops and nothing else would claim the others.
+	defer func() {
+		for _, file := range files {
+			s.staged.discard(file.UploadID)
+		}
+	}()
 	uploads := make([]models.FileUpload, len(files))
 	for i, file := range files {
 		data, err := s.staged.take(file.UploadID)
@@ -161,6 +169,11 @@ func (s *Service) CreateSongsWithMetadata(ctx context.Context, input models.Crea
 }
 
 func (s *Service) SyncSongsToAppleMusic(ctx context.Context) (models.SyncResult, error) {
+	// Two syncs at once could add the same song to Apple Music twice.
+	if !s.syncing.TryLock() {
+		return models.SyncResult{}, errors.New("a sync is already running")
+	}
+	defer s.syncing.Unlock()
 	return s.syncer.Sync(ctx)
 }
 

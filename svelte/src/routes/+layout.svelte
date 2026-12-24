@@ -10,18 +10,13 @@
 	import Toaster from '$lib/components/ui/sonner/sonner.svelte';
 	import { onMount } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import type { LayoutData } from './$types';
 
-	let { children, data }: { children?: Snippet; data: LayoutData } = $props();
+	let { children }: { children?: Snippet } = $props();
 	const syncState = new SyncState();
 	const runtimeErrors = new RuntimeErrorNotifier();
 	const ipcActions = createIpcActions(runtimeErrors);
 
 	setAppServicesContext({ syncState, runtimeErrors, ipcActions });
-
-	$effect(() => {
-		syncState.configure(data.settings.importToAppleMusic, data.hasUnsyncedChanges);
-	});
 
 	onMount(keepWebviewOnApp);
 

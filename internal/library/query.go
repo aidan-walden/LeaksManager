@@ -9,17 +9,19 @@ import (
 	"leaks-manager/internal/models"
 )
 
-// Columns are qualified so they work in joins. Old rows can have NULL timestamps.
+// Columns are qualified so they work in joins. Old rows can have NULL timestamps. The casts
+// are there because SQLite lets an INTEGER column hold 3.5 or text, and one such value would
+// otherwise fail the scan and stop the whole library from loading.
 const (
-	artistCols = `artists.id, artists.name, artists.image, artists.career_start_year, artists.career_end_year,
-		COALESCE(artists.created_at, 0), COALESCE(artists.updated_at, 0)`
-	albumCols = `albums.id, albums.name, albums.artwork_path, albums.genre, albums.year, albums.is_single,
-		COALESCE(albums.created_at, 0), COALESCE(albums.updated_at, 0)`
-	songCols = `songs.id, songs.name, songs.album_id, songs.artwork_path, songs.genre, songs.year,
-		songs.track_number, songs.duration, songs.filepath, songs.apple_music_id,
-		COALESCE(songs.created_at, 0), COALESCE(songs.updated_at, 0)`
+	artistCols = `artists.id, artists.name, artists.image, CAST(artists.career_start_year AS INTEGER), CAST(artists.career_end_year AS INTEGER),
+		CAST(COALESCE(artists.created_at, 0) AS INTEGER), CAST(COALESCE(artists.updated_at, 0) AS INTEGER)`
+	albumCols = `albums.id, albums.name, albums.artwork_path, albums.genre, CAST(albums.year AS INTEGER), albums.is_single,
+		CAST(COALESCE(albums.created_at, 0) AS INTEGER), CAST(COALESCE(albums.updated_at, 0) AS INTEGER)`
+	songCols = `songs.id, songs.name, CAST(songs.album_id AS INTEGER), songs.artwork_path, songs.genre, CAST(songs.year AS INTEGER),
+		CAST(songs.track_number AS INTEGER), CAST(songs.duration AS REAL), songs.filepath, songs.apple_music_id,
+		CAST(COALESCE(songs.created_at, 0) AS INTEGER), CAST(COALESCE(songs.updated_at, 0) AS INTEGER)`
 	producerCols = `producers.id, producers.name,
-		COALESCE(producers.created_at, 0), COALESCE(producers.updated_at, 0)`
+		CAST(COALESCE(producers.created_at, 0) AS INTEGER), CAST(COALESCE(producers.updated_at, 0) AS INTEGER)`
 )
 
 // These return Scan destinations, in the order of the column lists above.

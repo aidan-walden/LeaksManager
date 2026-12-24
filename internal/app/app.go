@@ -123,7 +123,8 @@ func showStartupError(cause error) error {
 		dialog := app.Dialog.Error().
 			SetTitle(appName + " could not start").
 			SetMessage(cause.Error())
-		dialog.AddButton("Quit").SetAsDefault().SetAsCancel().OnClick(app.Quit)
+		// Windows only runs the callback of a button with its own label, "OK".
+		dialog.AddButton("OK").SetAsDefault().SetAsCancel().OnClick(app.Quit)
 		dialog.Show()
 	})
 	return errors.Join(cause, app.Run())

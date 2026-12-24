@@ -19,7 +19,16 @@ export function getErrorMessage(error: unknown): string {
 }
 
 export class RuntimeErrorNotifier {
+	#shown = new WeakSet<object>();
+
+	// Shows an error once, however many times the same object is reported: a failed action
+	// reports its error and rethrows it, so it can come back as an unhandled rejection.
 	notify(error: unknown, context?: string): void {
+		if (typeof error === 'object' && error !== null) {
+			if (this.#shown.has(error)) return;
+			this.#shown.add(error);
+		}
+
 		const message = getErrorMessage(error);
 		const toastMessage = context ? `${context}: ${message}` : message;
 

@@ -97,4 +97,17 @@ describe('import bindings', () => {
 		await expect(upload(makeFile('', 'b.mp3'))).rejects.toThrow('b.mp3 is empty');
 		expect(Service.UploadAndExtractMetadata).not.toHaveBeenCalled();
 	});
+
+	it('discards the files that did arrive when another one fails', async () => {
+		const files = [makeFile('x', 'a.mp3'), makeFile('', 'b.mp3')];
+
+		await expect(getRawIpcBindings().UploadAndExtractMetadata(files, null)).rejects.toThrow(
+			'b.mp3 is empty'
+		);
+
+		const urls = (method: string) =>
+			fetchMock.mock.calls.filter(([, init]) => init.method === method).map(([url]) => url);
+		expect(urls('POST')).toHaveLength(1);
+		expect(urls('DELETE')).toContain(urls('POST')[0]);
+	});
 });

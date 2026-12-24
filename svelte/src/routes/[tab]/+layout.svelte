@@ -3,6 +3,7 @@
 	import { Separator } from '$lib/components/ui/separator/index.js';
 	import * as Sidebar from '$lib/components/ui/sidebar/index.js';
 	import { page } from '$app/state';
+	import { getAppServicesContext } from '$lib/contexts/app-services';
 	import SettingsDialog from '$lib/components/settings-dialog.svelte';
 
 	const tab = $derived(page.params.tab || 'songs');
@@ -15,6 +16,11 @@
 	}
 
 	const { children, data } = $props();
+	const { syncState } = getAppServicesContext();
+
+	$effect(() => {
+		syncState.configure(data.settings.importToAppleMusic, data.hasUnsyncedChanges);
+	});
 </script>
 
 <Sidebar.Provider>

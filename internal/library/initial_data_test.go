@@ -30,6 +30,21 @@ func TestInitialDataSerialisesEmptySlices(t *testing.T) {
 	check(`"artists":[],"producers":[],"album":null`, `"artistIds":[]`, `"artists":[],"songCount":0`)
 }
 
+// SQLite doesn't enforce column types, and one odd value must not lock the user out.
+func TestInitialDataSurvivesValuesOfTheWrongType(t *testing.T) {
+	f := newFixture(t)
+	f.album("Album", f.artist("A"))
+	f.producer("P")
+	f.song(models.CreateSongInput{Name: "Track"})
+	f.exec(`UPDATE songs SET track_number = 3.5, year = '', duration = '', created_at = 1.5`)
+	f.exec(`UPDATE albums SET year = 'soon', created_at = ''`)
+	f.exec(`UPDATE artists SET career_start_year = 1999.5, updated_at = ''`)
+	f.exec(`UPDATE producers SET created_at = 'x'`)
+	data, err := f.GetInitialData(f.ctx)
+	noErr(t, err)
+	equal(t, "track number", data.Songs[0].TrackNumber, ptr(3))
+}
+
 func TestInitialDataLimitsSongsToOnePage(t *testing.T) {
 	f := newFixture(t)
 	for range songsPerPage + 1 {

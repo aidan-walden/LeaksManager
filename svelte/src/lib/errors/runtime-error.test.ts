@@ -32,4 +32,12 @@ describe('runtime error helpers', () => {
 
 		expect(toastError).toHaveBeenCalledTimes(2);
 	});
+
+	it('shows an error that is reported again only once', () => {
+		const error = new Error('boom');
+		notifier.notify(error, 'CreateSong');
+		notifier.notify(error, 'Unhandled promise rejection');
+
+		expect(toastError).toHaveBeenCalledExactlyOnceWith('CreateSong: boom');
+	});
 });

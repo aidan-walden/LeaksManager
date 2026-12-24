@@ -213,6 +213,8 @@ func TestCreateSongsRejectsUntrustedPaths(t *testing.T) {
 	f.upload("cover.png", "uploads/artwork/keep.png")
 	f.upload("clip.mp3", "outside.mp3")
 	owner := f.song(models.CreateSongInput{Name: "Owner", Filepath: f.upload("clip.mp3", "uploads/songs/owned.mp3")})
+	// Some old rows store their path with a leading slash.
+	f.exec(`UPDATE songs SET filepath = '/' || filepath`)
 
 	var drafts []models.SongImportDraft
 	for _, path := range []string{"", "outside.mp3", "local.db", "../x.mp3", "uploads/songs", "uploads/artwork/keep.png",

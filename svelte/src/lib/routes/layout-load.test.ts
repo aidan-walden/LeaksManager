@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { load, prerender, ssr, trailingSlash } from '../../routes/+layout';
+import { prerender, ssr, trailingSlash } from '../../routes/+layout';
+import { load } from '../../routes/[tab]/+layout';
 
 vi.mock('$lib/ipc', () => ({
 	getRawIpcBindings: vi.fn()
@@ -41,5 +42,16 @@ describe('+layout load', () => {
 		expect(result.songs).toEqual([]);
 		expect(result.hasUnsyncedChanges).toBe(true);
 		expect(result.songsPerPage).toBe(25);
+	});
+
+	it('passes the cause of a failure to the error page', async () => {
+		vi.mocked(getRawIpcBindings).mockReturnValue({
+			GetInitialData: vi.fn().mockRejectedValue(new Error('disk I/O error'))
+		} as never);
+
+		await expect(load()).rejects.toMatchObject({
+			status: 500,
+			body: { message: 'disk I/O error' }
+		});
 	});
 });

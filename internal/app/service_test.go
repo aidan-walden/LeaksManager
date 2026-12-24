@@ -143,30 +143,83 @@ func TestUploadAndExtractNamesTheFileThatIsMissing(t *testing.T) {
 	}
 }
 
+func TestFailedImportDropsEveryStagedFile(t *testing.T) {
+	s := newTestService(t)
+	post(&s.staged, stagedUploadsPrefix+"one", "x")
+	post(&s.staged, stagedUploadsPrefix+"three", "x")
+	files := []StagedUpload{{"a.mp3", "one"}, {"b.mp3", "missing"}, {"c.mp3", "three"}}
+	if _, err := s.UploadAndExtractMetadata(context.Background(), files, nil); err == nil {
+		t.Fatal("no error for a missing file")
+	}
+	if n := len(s.staged.files); n != 0 {
+		t.Errorf("%d uploads are still held", n)
+	}
+}
+
+func TestStagedUploadCanBeDiscarded(t *testing.T) {
+	var staged stagedUploads
+	post(&staged, stagedUploadsPrefix+"one", "x")
+	if res := do(&staged, http.MethodDelete, stagedUploadsPrefix+"one", nil); res.StatusCode != http.StatusNoContent {
+		t.Errorf("status %d", res.StatusCode)
+	}
+	if _, err := staged.take("one"); err == nil {
+		t.Error("the upload is still held")
+	}
+}
+
+func TestOnlyOneSyncRunsAtATime(t *testing.T) {
+	s := newTestService(t)
+	s.syncing.Lock()
+	if _, err := s.SyncSongsToAppleMusic(context.Background()); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestArtworkStaysInGoBetweenImportSteps(t *testing.T) {
 	s := newTestService(t)
-	drafts := func() []models.SongImportDraft {
-		return []models.SongImportDraft{
-			{Filepath: "uploads/songs/a.mp3", Metadata: models.ExtractedMetadata{
-				Artwork: &models.ArtworkData{Data: "QUJD", MimeType: "image/png"},
-			}},
-			{Filepath: "uploads/songs/b.mp3"},
+	ctx := context.Background()
+	song, err := os.ReadFile("../metadata/testdata/app-tagged.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extract := func() models.SongImportDraft {
+		t.Helper()
+		post(&s.staged, stagedUploadsPrefix+"one", string(song))
+		result, err := s.UploadAndExtractMetadata(ctx, []StagedUpload{{"a.mp3", "one"}}, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
+		draft := result.FilesData[0]
+		if art := draft.Metadata.Artwork; art == nil || art.Data != "" || art.MimeType == "" {
+			t.Fatalf("artwork sent to the renderer: %+v", art)
+		}
+		return draft
 	}
 
-	sent := drafts()
-	s.stashArtwork(sent)
-	if art := sent[0].Metadata.Artwork; art == nil || art.Data != "" || art.MimeType != "image/png" {
-		t.Errorf("sent to the renderer: %+v", art)
+	draft := extract()
+	mapping := map[string]*int64{}
+	for _, name := range draft.ParsedArtists {
+		mapping[name] = nil
+	}
+	songs, err := s.CreateSongsWithMetadata(ctx, models.CreateSongsWithMetadataInput{
+		FilesData: []models.SongImportDraft{draft}, ArtistMapping: mapping, UseEmbeddedArtwork: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if songs[0].ArtworkPath == nil {
+		t.Fatal("the song has no artwork")
+	}
+	if info, err := os.Stat(filepath.Join(s.staticPath, *songs[0].ArtworkPath)); err != nil || info.Size() == 0 {
+		t.Errorf("saved artwork: %v, %v", info, err)
+	}
+	if _, ok := s.artwork.Load(draft.Filepath); ok {
+		t.Error("artwork of a finished import is still held")
 	}
 
-	s.restoreArtwork(sent)
-	if !reflect.DeepEqual(sent, drafts()) {
-		t.Errorf("restored: %+v", sent)
-	}
-
-	s.CleanupFiles([]string{"uploads/songs/a.mp3"})
-	if _, ok := s.artwork.Load("uploads/songs/a.mp3"); ok {
+	cancelled := extract()
+	s.CleanupFiles([]string{cancelled.Filepath})
+	if _, ok := s.artwork.Load(cancelled.Filepath); ok {
 		t.Error("artwork of a cancelled import is still held")
 	}
 }

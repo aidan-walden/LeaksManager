@@ -1,5 +1,5 @@
 import * as Service from './generated/leaks-manager/internal/app/service';
-import { stageUpload } from './stage-upload';
+import { stageUploads } from './stage-upload';
 import type { CreateSongsInput, Result } from './types';
 
 type GoService = typeof Service;
@@ -26,7 +26,7 @@ export type RawIpcBindings = Omit<
 const bindings: RawIpcBindings = {
 	...(Service as GoBindings),
 	async UploadAndExtractMetadata(files, albumId) {
-		const staged = await Promise.all(files.map(stageUpload));
+		const staged = await stageUploads(files);
 		return (Service as GoBindings).UploadAndExtractMetadata(staged, albumId);
 	},
 	CreateSongsWithMetadata(input) {
