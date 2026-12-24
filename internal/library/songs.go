@@ -201,6 +201,11 @@ func (l *Library) DeleteSong(ctx context.Context, songID int64) error {
 	if err != nil {
 		return err
 	}
+	// A tag write in progress ends by renaming its copy into place, which would bring the
+	// file back.
+	lock := l.songFileLock(songID)
+	lock.Lock()
+	defer lock.Unlock()
 	storage.CleanupFiles(l.staticPath, []string{relPath})
 	return nil
 }
