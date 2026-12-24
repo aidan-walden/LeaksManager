@@ -1,11 +1,27 @@
 // Package applemusic syncs songs to the Music app on macOS through osascript.
+//
+// Song titles, IDs and paths are untrusted, so they are never interpolated into a script:
+// they reach osascript as arguments and are read inside its `on run argv` handler.
 package applemusic
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
 
 	"leaks-manager/internal/models"
+	"leaks-manager/internal/storage"
+)
+
+const (
+	openAttempts     = 20
+	defaultPollDelay = 250 * time.Millisecond
 )
 
 // Library is what a sync needs from *library.Library.
@@ -30,10 +46,317 @@ type Syncer struct {
 	Run Runner
 	// GOOS defaults to runtime.GOOS.
 	GOOS string
+
+	// pollDelay defaults to defaultPollDelay. Tests shorten it.
+	pollDelay time.Duration
 }
 
 // Sync pushes every unsynced song to Apple Music. One song's failure is recorded in its
-// result and leaves that song unsynced; the rest still sync.
+// result and leaves that song unsynced; the rest still sync. If ctx is cancelled, Sync
+// stops and returns its error with the results so far.
 func (s *Syncer) Sync(ctx context.Context) (models.SyncResult, error) {
-	return models.SyncResult{}, errors.New("applemusic: not implemented")
+	result := models.SyncResult{Results: []models.SyncItemResult{}}
+	err := s.sync(ctx, &result)
+	result.CompletedAt = time.Now().Unix()
+	return result, err
+}
+
+func (s *Syncer) sync(ctx context.Context, result *models.SyncResult) error {
+	if cmp.Or(s.GOOS, runtime.GOOS) != "darwin" {
+		return errors.New("Apple Music sync is only available on macOS")
+	}
+	settings, err := s.Library.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if !settings.ImportToAppleMusic {
+		return nil
+	}
+	if err := s.ensureMusicRunning(ctx); err != nil {
+		return err
+	}
+	ids, err := s.Library.UnsyncedSongIDs(ctx)
+	if err != nil {
+		return err
+	}
+
+	result.TotalSongs = len(ids)
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		item := s.syncSong(ctx, id)
+		if err := ctx.Err(); err != nil && item.Status == models.SyncFailed {
+			return err // The song was interrupted; it didn't fail.
+		}
+		result.Results = append(result.Results, item)
+		switch item.Status {
+		case models.SyncFailed:
+			result.FailureCount++
+		case models.SyncAdded:
+			result.SuccessCount++
+			result.AddedCount++
+		case models.SyncUpdated:
+			result.SuccessCount++
+			result.UpdatedCount++
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) ensureMusicRunning(ctx context.Context) error {
+	running, err := s.musicRunning(ctx)
+	if err != nil || running {
+		return err
+	}
+	open, err := s.ConfirmOpen(ctx)
+	if err != nil {
+		return err
+	}
+	if !open {
+		return errors.New("Apple Music must be open to continue")
+	}
+	if _, err := s.run(ctx, "open", "-a", "Music"); err != nil {
+		return fmt.Errorf("failed to open Apple Music: %w", err)
+	}
+	for range openAttempts {
+		running, err := s.musicRunning(ctx)
+		if err != nil || running {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(cmp.Or(s.pollDelay, defaultPollDelay)):
+		}
+	}
+	return errors.New("Apple Music did not finish opening")
+}
+
+// musicRunning fails only when ctx is cancelled, so that a killed pgrep isn't mistaken for
+// "not running" and doesn't prompt the user.
+func (s *Syncer) musicRunning(ctx context.Context) (bool, error) {
+	_, err := s.run(ctx, "pgrep", "-x", "Music")
+	return err == nil, ctx.Err()
+}
+
+func (s *Syncer) syncSong(ctx context.Context, songID int64) models.SyncItemResult {
+	item := models.SyncItemResult{SongID: songID, Status: models.SyncFailed}
+	failed := func(step, message string, err error) models.SyncItemResult {
+		slog.ErrorContext(ctx, "Apple Music sync failed",
+			"song_id", songID, "song", item.SongName, "step", step, "error", err)
+		item.ErrorMessage = fmt.Sprintf("%s: %v", message, err)
+		return item
+	}
+
+	song, err := s.Library.GetSongReadable(ctx, songID)
+	if err == nil && song == nil {
+		err = errors.New("song not found")
+	}
+	if err != nil {
+		return failed("load_song", "Failed to load song details", err)
+	}
+	item.SongName = song.Name
+
+	if err := s.Library.WriteSongTags(ctx, songID); err != nil {
+		return failed("write_metadata", "Failed to write source metadata", err)
+	}
+
+	trackID, err := s.findExistingTrack(ctx, song)
+	if err != nil {
+		return failed("find_track", "Failed to look up track", err)
+	}
+	status := models.SyncUpdated
+	if trackID != "" {
+		if err := s.updateTrack(ctx, trackID, song); err != nil {
+			return failed("update_track", "Failed to update track", err)
+		}
+	} else {
+		status = models.SyncAdded
+		if trackID, err = s.addTrack(ctx, song); err != nil {
+			return failed("add_track", "Failed to add track", err)
+		}
+	}
+
+	item.AppleMusicID = trackID
+	// Music already has the track, so save its ID even if the sync was just cancelled.
+	if err := s.Library.MarkSongSynced(context.WithoutCancel(ctx), songID, trackID); err != nil {
+		return failed("mark_synced", "Failed to mark as synced", err)
+	}
+	item.Status = status
+	return item
+}
+
+// findExistingTrack looks for the song's track by its saved persistent ID, then by name and
+// artist. It returns "" only when the lookups succeed and find nothing: after an error the
+// track may still exist, and adding it could create a duplicate.
+func (s *Syncer) findExistingTrack(ctx context.Context, song *models.SongReadable) (string, error) {
+	if id := deref(song.AppleMusicID); id != "" {
+		exists, err := s.trackExists(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		if exists {
+			return id, nil
+		}
+	}
+
+	var args argv
+	return s.tellMusic(ctx, fmt.Sprintf(`
+		set matches to (every track of playlist "Library" whose name is %s and artist is %s)
+		if (count of matches) > 0 then
+			return persistent ID of first item of matches
+		else
+			return ""
+		end if`, args.add(song.Name), args.add(song.Artist)), args)
+}
+
+func (s *Syncer) trackExists(ctx context.Context, trackID string) (bool, error) {
+	var args argv
+	// Only errAENoSuchObject (-1728) means "missing". Any other error, such as a timeout,
+	// must fail the script.
+	out, err := s.tellMusic(ctx, fmt.Sprintf(`
+		try
+			get first track whose persistent ID is %s
+			return "true"
+		on error number -1728
+			return "false"
+		end try`, args.add(trackID)), args)
+	if err != nil {
+		return false, err
+	}
+	switch out {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, fmt.Errorf("unexpected track lookup output %q", out)
+}
+
+func (s *Syncer) updateTrack(ctx context.Context, trackID string, song *models.SongReadable) error {
+	album, err := s.Library.EffectiveAlbumName(ctx, *song)
+	if err != nil {
+		return err
+	}
+	var args argv
+	find := "set t to first track whose persistent ID is " + args.add(trackID)
+	metadata := metadataScript(&args, "t", song, album)
+	artwork, err := s.artworkScript(&args, "t", song)
+	if err != nil {
+		return err
+	}
+	_, err = s.tellMusic(ctx, find+"\n"+metadata+"\n"+artwork, args)
+	return err
+}
+
+// addTrack returns the new track's persistent ID.
+func (s *Syncer) addTrack(ctx context.Context, song *models.SongReadable) (string, error) {
+	album, err := s.Library.EffectiveAlbumName(ctx, *song)
+	if err != nil {
+		return "", err
+	}
+	path, err := storage.StaticFilePath(s.StaticPath, song.Filepath)
+	if err != nil {
+		return "", err
+	}
+	var args argv
+	add := "set newTrack to add POSIX file " + args.add(path)
+	metadata := metadataScript(&args, "newTrack", song, album)
+	id, err := s.tellMusic(ctx, add+"\n"+metadata+"\nreturn persistent ID of newTrack", args)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", errors.New("Apple Music returned no track ID")
+	}
+	return id, nil
+}
+
+// argv collects the untrusted values of a script.
+type argv []string
+
+// add appends a value and returns the AppleScript expression that reads it.
+func (a *argv) add(value string) string {
+	*a = append(*a, value)
+	return fmt.Sprintf("(item %d of argv)", len(*a))
+}
+
+func metadataScript(args *argv, track string, song *models.SongReadable, album string) string {
+	lines := []string{
+		fmt.Sprintf("set name of %s to %s", track, args.add(song.Name)),
+		fmt.Sprintf("set artist of %s to %s", track, args.add(song.Artist)),
+		// Always set, so an empty name clears the album of a song that left one.
+		fmt.Sprintf("set album of %s to %s", track, args.add(album)),
+	}
+	if song.Genre != nil {
+		lines = append(lines, fmt.Sprintf("set genre of %s to %s", track, args.add(*song.Genre)))
+	}
+	if song.Year != nil {
+		lines = append(lines, fmt.Sprintf("set year of %s to %d", track, *song.Year))
+	}
+	if song.TrackNumber != nil {
+		lines = append(lines, fmt.Sprintf("set track number of %s to %d", track, *song.TrackNumber))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *Syncer) artworkScript(args *argv, track string, song *models.SongReadable) (string, error) {
+	artwork := deref(song.ArtworkPath)
+	if artwork == "" && song.Album != nil {
+		artwork = deref(song.Album.ArtworkPath)
+	}
+	if artwork == "" {
+		return fmt.Sprintf("if (count of artworks of %[1]s) > 0 then delete every artwork of %[1]s", track), nil
+	}
+	path, err := storage.StaticFilePath(s.StaticPath, artwork)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`set artworkFile to POSIX file %[2]s
+		set artworkData to read artworkFile as picture
+		if (count of artworks of %[1]s) = 0 then
+			make new artwork at end of artworks of %[1]s with properties {data:artworkData}
+		else
+			set data of artwork 1 of %[1]s to artworkData
+		end if`, track, args.add(path)), nil
+}
+
+func (s *Syncer) tellMusic(ctx context.Context, body string, args argv) (string, error) {
+	return s.osascript(ctx, "on run argv\ntell application \"Music\"\n"+body+"\nend tell\nend run", args)
+}
+
+// osascript runs a script and returns its trimmed output.
+func (s *Syncer) osascript(ctx context.Context, script string, args argv) (string, error) {
+	// Without "--", osascript would read a song titled "-e" as an option and run the next
+	// value, the artist, as script source.
+	out, err := s.run(ctx, "osascript", append([]string{"-e", script, "--"}, args...)...)
+	return strings.TrimSpace(out), err
+}
+
+func (s *Syncer) run(ctx context.Context, name string, args ...string) (string, error) {
+	if s.Run != nil {
+		return s.Run(ctx, name, args...)
+	}
+	return runCommand(ctx, name, args...)
+}
+
+func runCommand(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	if err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			if stderr := strings.TrimSpace(string(exit.Stderr)); stderr != "" {
+				return "", fmt.Errorf("%s: %w: %s", name, err, stderr)
+			}
+		}
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	return string(out), nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
