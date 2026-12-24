@@ -1,0 +1,21 @@
+version: '3'
+
+tasks:
+  build:
+    deps: [':build:renderer']
+    cmds:
+      - go build {{.PRODUCTION_FLAGS}} -ldflags="-w -s" -o {{.BIN_DIR}}/{{.APP_NAME}} .
+    env:
+      CGO_ENABLED: '1' # GTK and WebKitGTK
+
+  package:
+    deps: [build, ':generate:icons']
+    cmds:
+      - for: [deb, rpm, archlinux]
+        cmd: wails3 tool package -name {{.APP_NAME}} -format {{.ITEM}} -config ./build/linux/nfpm.yaml -out {{.ROOT_DIR}}/{{.BIN_DIR}}
+    env:
+      GOARCH: '{{ARCH}}'
+
+  run:dev:
+    cmds:
+      - '{{.BIN_DIR}}/{{.APP_NAME}}'

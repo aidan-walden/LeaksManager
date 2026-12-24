@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Leaks Manager
+Comment=Manage music leaks and their metadata
+Exec=/usr/bin/leaks-manager
+Icon=leaks-manager
+Categories=AudioVideo;Audio;
+StartupWMClass=leaks-manager

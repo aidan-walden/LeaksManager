@@ -1,0 +1,41 @@
+version: '3'
+
+vars:
+  BUNDLE: '{{.BIN_DIR}}/{{.APP_NAME}}.app'
+
+tasks:
+  build:
+    deps: [':build:renderer']
+    cmds:
+      - go build {{.PRODUCTION_FLAGS}} -ldflags="-w -s" -o {{.BIN_DIR}}/{{.APP_NAME}} .
+    env:
+      CGO_ENABLED: '1'
+      CGO_CFLAGS: -mmacosx-version-min=12.0
+      CGO_LDFLAGS: -mmacosx-version-min=12.0
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+
+  package:
+    deps: [build]
+    cmds:
+      - task: bundle
+        vars: { PLIST: Info.plist }
+      - wails3 tool package --format dmg --name {{.APP_NAME}} --out {{.BIN_DIR}} --volume-icon build/darwin/icons.icns
+
+  run:dev:
+    cmds:
+      # The dev bundle allows the page to reach Vite's websocket on localhost.
+      - task: bundle
+        vars: { PLIST: Info.dev.plist }
+      - '{{.BUNDLE}}/Contents/MacOS/{{.APP_NAME}}'
+
+  bundle:
+    internal: true
+    deps: [':generate:icons']
+    cmds:
+      - rm -rf {{.BUNDLE}}
+      - mkdir -p {{.BUNDLE}}/Contents/MacOS {{.BUNDLE}}/Contents/Resources
+      - cp build/darwin/icons.icns {{.BUNDLE}}/Contents/Resources
+      - cp {{.BIN_DIR}}/{{.APP_NAME}} {{.BUNDLE}}/Contents/MacOS
+      - cp build/darwin/{{.PLIST}} {{.BUNDLE}}/Contents/Info.plist
+      # Ad-hoc signed: Apple silicon refuses to run unsigned code.
+      - codesign --force --deep --sign - {{.BUNDLE}}
