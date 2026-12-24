@@ -144,6 +144,7 @@ func SaveBase64(staticPath string, category Category, filename, base64Data strin
 		return "", err
 	}
 	if err := os.WriteFile(fullPath, data, 0o644); err != nil {
+		os.Remove(fullPath) // a full disk leaves a partial file, and the caller has no path to it
 		return "", err
 	}
 	return relPath, nil
