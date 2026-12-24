@@ -1,0 +1,182 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync"
+
+	"leaks-manager/internal/applemusic"
+	"leaks-manager/internal/library"
+	"leaks-manager/internal/models"
+	"leaks-manager/internal/storage"
+)
+
+// Service is the API the renderer calls. Every exported method gets a TypeScript binding,
+// so after changing one, run `wails3 task generate:bindings`.
+type Service struct {
+	lib        *library.Library
+	syncer     *applemusic.Syncer
+	staticPath string
+	reveal     func(path string) error
+
+	staged stagedUploads
+	// artwork holds the embedded art of files between the two import steps, by file path.
+	artwork sync.Map
+}
+
+func newService(lib *library.Library, staticPath string) *Service {
+	return &Service{
+		lib:        lib,
+		syncer:     &applemusic.Syncer{Library: lib, StaticPath: staticPath},
+		staticPath: staticPath,
+	}
+}
+
+// StagedUpload names a file whose content was already sent to stagedUploadsPrefix.
+type StagedUpload struct {
+	Filename string `json:"filename"`
+	UploadID string `json:"uploadId"`
+}
+
+func (s *Service) GetInitialData(ctx context.Context) (models.InitialData, error) {
+	return s.lib.GetInitialData(ctx)
+}
+
+func (s *Service) CreateArtist(ctx context.Context, input models.CreateArtistInput) (models.Artist, error) {
+	return s.lib.CreateArtist(ctx, input)
+}
+
+func (s *Service) CreateAlbum(ctx context.Context, input models.CreateAlbumInput) (models.Album, error) {
+	return s.lib.CreateAlbum(ctx, input)
+}
+
+func (s *Service) UpdateAlbum(ctx context.Context, input models.UpdateAlbumInput) error {
+	return s.lib.UpdateAlbum(ctx, input)
+}
+
+func (s *Service) DeleteAlbum(ctx context.Context, albumID int64) (models.BatchResult, error) {
+	return s.lib.DeleteAlbum(ctx, albumID)
+}
+
+func (s *Service) UploadAlbumArt(ctx context.Context, albumID int64, filename, base64Data string) error {
+	return s.lib.UploadAlbumArt(ctx, albumID, filename, base64Data)
+}
+
+func (s *Service) CreateProducerWithAliases(ctx context.Context, input models.CreateProducerInput) (models.Producer, error) {
+	return s.lib.CreateProducerWithAliases(ctx, input)
+}
+
+func (s *Service) UpdateProducerWithAliases(ctx context.Context, input models.UpdateProducerInput) (models.Producer, error) {
+	return s.lib.UpdateProducerWithAliases(ctx, input)
+}
+
+func (s *Service) DeleteProducer(ctx context.Context, producerID int64) error {
+	return s.lib.DeleteProducer(ctx, producerID)
+}
+
+func (s *Service) WriteProducerMetadata(ctx context.Context, producerID int64) (models.BatchResult, error) {
+	return s.lib.WriteProducerMetadata(ctx, producerID)
+}
+
+func (s *Service) UpdateSong(ctx context.Context, input models.UpdateSongInput) (*models.SongReadable, error) {
+	return s.lib.UpdateSong(ctx, input)
+}
+
+func (s *Service) DeleteSong(ctx context.Context, songID int64) error {
+	return s.lib.DeleteSong(ctx, songID)
+}
+
+func (s *Service) GetSongsReadable(ctx context.Context, limit, offset int) ([]models.SongReadable, error) {
+	return s.lib.GetSongsReadable(ctx, limit, offset)
+}
+
+func (s *Service) GetSongsCount(ctx context.Context) (int, error) {
+	return s.lib.GetSongsCount(ctx)
+}
+
+func (s *Service) WriteSongMetadata(ctx context.Context, songID int64) models.SongProcessingResult {
+	return s.lib.WriteSongMetadata(ctx, songID)
+}
+
+func (s *Service) WriteAlbumMetadata(ctx context.Context, albumID int64) (models.BatchResult, error) {
+	return s.lib.WriteAlbumMetadata(ctx, albumID)
+}
+
+func (s *Service) UpdateSettings(ctx context.Context, input models.UpdateSettingsInput) (models.Settings, error) {
+	return s.lib.UpdateSettings(ctx, input)
+}
+
+// CleanupFiles deletes uploads the user decided not to import and returns how many it deleted.
+func (s *Service) CleanupFiles(relPaths []string) int {
+	for _, relPath := range relPaths {
+		s.artwork.Delete(relPath)
+	}
+	return storage.CleanupFiles(s.staticPath, relPaths)
+}
+
+// ShowInFileExplorer selects an uploaded file in the system's file manager.
+func (s *Service) ShowInFileExplorer(relPath string) error {
+	fullPath, err := storage.UploadsFilePath(s.staticPath, relPath)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(fullPath); err != nil {
+		return fmt.Errorf("show file: %w", err)
+	}
+	return s.reveal(fullPath)
+}
+
+// UploadAndExtractMetadata is step one of an import. The drafts say whether a file has
+// embedded artwork but leave out its data: the renderer never shows it, and sending the art
+// of a large import back in step two would exceed the 64 MiB that Wails allows per call.
+func (s *Service) UploadAndExtractMetadata(ctx context.Context, files []StagedUpload, albumID *int64) (models.UploadAndExtractResult, error) {
+	uploads := make([]models.FileUpload, len(files))
+	for i, file := range files {
+		data, err := s.staged.take(file.UploadID)
+		if err != nil {
+			return models.UploadAndExtractResult{}, fmt.Errorf("upload %s: %w", file.Filename, err)
+		}
+		uploads[i] = models.FileUpload{Filename: file.Filename, Base64Data: data}
+	}
+	result, err := s.lib.UploadAndExtractMetadata(ctx, uploads, albumID)
+	if err != nil {
+		return result, err
+	}
+	s.stashArtwork(result.FilesData)
+	return result, nil
+}
+
+// CreateSongsWithMetadata is step two of an import.
+func (s *Service) CreateSongsWithMetadata(ctx context.Context, input models.CreateSongsWithMetadataInput) ([]models.Song, error) {
+	s.restoreArtwork(input.FilesData)
+	songs, err := s.lib.CreateSongsWithMetadata(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	for _, draft := range input.FilesData {
+		s.artwork.Delete(draft.Filepath)
+	}
+	return songs, nil
+}
+
+func (s *Service) SyncSongsToAppleMusic(ctx context.Context) (models.SyncResult, error) {
+	return s.syncer.Sync(ctx)
+}
+
+func (s *Service) stashArtwork(drafts []models.SongImportDraft) {
+	for _, draft := range drafts {
+		if art := draft.Metadata.Artwork; art != nil {
+			s.artwork.Store(draft.Filepath, art.Data)
+			art.Data = ""
+		}
+	}
+}
+
+func (s *Service) restoreArtwork(drafts []models.SongImportDraft) {
+	for _, draft := range drafts {
+		if data, ok := s.artwork.Load(draft.Filepath); ok && draft.Metadata.Artwork != nil {
+			draft.Metadata.Artwork.Data = data.(string)
+		}
+	}
+}

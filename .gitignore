@@ -12,7 +12,10 @@ node_modules
 .netlify
 .wrangler
 svelte/.svelte-kit
-/build
+# .gitkeep stays so main.go's embed compiles before the renderer is built. It is also in
+# svelte/static, because a build empties this folder and copies static/ into it.
+svelte/build/*
+!svelte/build/.gitkeep
 
 # OS
 .DS_Store
@@ -61,11 +64,15 @@ microservice/*.pywz
 microservice/bin/fpcalc
 
 # Wails
-build/
+/bin/
+.task/
 *.exe
 *.app
-wailsjs/
-frontend/dist/
+*.syso
+# Generated from build/appicon.png
+/build/darwin/icons.icns
+/build/windows/icon.ico
+/build/linux/icons/
 
 # electron-vite build output
 out/
