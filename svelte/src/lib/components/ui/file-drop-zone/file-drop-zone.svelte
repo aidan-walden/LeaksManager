@@ -3,6 +3,8 @@
 -->
 
 <script lang="ts">
+	import { getAppServicesContext } from '$lib/contexts/app-services';
+	import { onNativeDrop } from '$lib/ipc/native-drops';
 	import { cn } from '$lib/utils';
 	import UploadIcon from '@lucide/svelte/icons/upload';
 	import { formatFileSize } from './file-drop-zone-constants';
@@ -28,21 +30,42 @@
 		...rest
 	}: FileDropZoneProps = $props();
 
+	const { runtimeErrors } = getAppServicesContext();
 	let uploading = $state(false);
+
+	// The Wails runtime listens on the document and marks every file drag as not droppable,
+	// because its own drop handling is off. Stop the event before it gets there.
+	const allowDrop = (e: DragEvent) => {
+		e.preventDefault();
+		e.stopPropagation();
+	};
 
 	const drop = async (
 		e: DragEvent & {
 			currentTarget: EventTarget & (HTMLLabelElement | HTMLDivElement);
 		}
 	) => {
-		if (disabled || !canUploadFiles) return;
-
 		e.preventDefault();
+		if (disabled || !canUploadFiles) return;
 
 		const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
 
 		await upload(droppedFiles);
 	};
+
+	// How drops arrive on Linux, where the drop event has no files in it.
+	$effect(() =>
+		onNativeDrop(id, async (readFiles) => {
+			if (disabled || !canUploadFiles) return;
+			let files: File[];
+			try {
+				files = await readFiles();
+			} catch (error) {
+				return runtimeErrors.notify(error, 'File drop');
+			}
+			await upload(files);
+		})
+	);
 
 	const change = async (
 		e: Event & {
@@ -95,7 +118,9 @@
 
 {#if clickable}
 	<label
-		ondragover={(e) => e.preventDefault()}
+		data-file-drop-target={id}
+		ondragenter={allowDrop}
+		ondragover={allowDrop}
 		ondrop={drop}
 		for={id}
 		aria-disabled={!canUploadFiles}
@@ -147,7 +172,9 @@
 {:else}
 	<div
 		role="region"
-		ondragover={(e) => e.preventDefault()}
+		data-file-drop-target={id}
+		ondragenter={allowDrop}
+		ondragover={allowDrop}
 		ondrop={drop}
 		class={cn(
 			'flex h-48 w-full place-items-center justify-center rounded-lg border-2 border-dashed border-border p-6 transition-all',

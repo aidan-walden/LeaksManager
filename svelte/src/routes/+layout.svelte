@@ -3,6 +3,7 @@
 	import favicon from '$lib/assets/favicon.svg';
 	import { setAppServicesContext } from '$lib/contexts/app-services';
 	import { RuntimeErrorNotifier } from '$lib/errors/runtime-error';
+	import { keepWebviewOnApp } from '$lib/ipc';
 	import { createIpcActions } from '$lib/services/ipc-actions.svelte';
 	import { SyncState } from '$lib/stores/sync.svelte';
 	import { ModeWatcher } from 'mode-watcher';
@@ -21,6 +22,8 @@
 	$effect(() => {
 		syncState.configure(data.settings.importToAppleMusic, data.hasUnsyncedChanges);
 	});
+
+	onMount(keepWebviewOnApp);
 
 	onMount(() => {
 		const onError = (event: ErrorEvent) => {

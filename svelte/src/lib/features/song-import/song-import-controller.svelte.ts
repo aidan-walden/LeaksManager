@@ -1,6 +1,5 @@
 import type { IpcActions } from '$lib/services/ipc-actions.svelte';
 import type { SongImportDraft } from '$lib/ipc';
-import { fileToUpload } from '$lib/utils/file-upload';
 
 type StagedSongImport = {
 	filesData: SongImportDraft[];
@@ -33,8 +32,7 @@ export class SongImportController {
 	}
 
 	async handleUpload(files: File[], albumId?: number): Promise<number> {
-		const fileUploads = await Promise.all(files.map(fileToUpload));
-		const result = await this.#ipcActions.uploadAndExtractMetadata(fileUploads, albumId ?? null);
+		const result = await this.#ipcActions.uploadAndExtractMetadata(files, albumId ?? null);
 
 		const hasArtwork = result.filesWithArtwork > 0;
 		const canInheritArtwork =

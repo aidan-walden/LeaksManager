@@ -8,3 +8,8 @@ bun.lockb
 # Miscellaneous
 /static/
 /drizzle/
+/src/lib/ipc/generated/
+
+# Build output
+/.svelte-kit/
+/build/

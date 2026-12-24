@@ -10,9 +10,7 @@ export function createIpcActions(runtimeErrors: RuntimeErrorNotifier) {
 				const method = getRawIpcBindings()[name] as unknown as (
 					...args: Parameters<Method>
 				) => ReturnType<Method>;
-				// $state proxies can't cross IPC: structured clone rejects them.
-				const plainArgs = args.map((arg) => $state.snapshot(arg)) as Parameters<Method>;
-				return await method(...plainArgs);
+				return await method(...args);
 			} catch (error) {
 				runtimeErrors.notify(error, name);
 				throw error;
