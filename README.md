@@ -2,8 +2,7 @@
 
 Desktop app for managing music leaks and supporting metadata.
 
-Infra:
-- Electron main process backend
+- Go backend in a [Wails v3](https://v3.wails.io) window
 - SvelteKit (Svelte 5) renderer
 - SQLite database with SQL migrations
 
@@ -11,8 +10,8 @@ Infra:
 
 - Manage songs, albums, artists, and producers
 - Ordered many-to-many relationships
-- Mediabunny metadata extraction on upload with artist parsing and mapping flow
-- Mediabunny metadata writing back to audio files
+- Metadata extraction on upload, with artist parsing and a mapping flow
+- Metadata writing back to audio files
 - Producer alias matching from filenames
 - Artwork handling with album-to-song inheritance
 - Optional Apple Music sync on macOS
@@ -20,104 +19,72 @@ Infra:
 ## Requirements
 
 - Node.js `20+`
-- pnpm `9+`
+- Go, pnpm and the `wails3` CLI, at the versions in `mise.toml`. With [mise](https://mise.jdx.dev), run `mise install`.
+- Linux: a C compiler, GTK 4 and WebKitGTK 6.0
+  - Arch: `sudo pacman -S --needed base-devel gtk4 webkitgtk-6.0`
+  - Debian/Ubuntu: `sudo apt install build-essential libgtk-4-dev libwebkitgtk-6.0-dev`
+- macOS: Xcode command line tools
 
 ## Development
 
-Install dependencies:
-
 ```bash
-pnpm install
+pnpm install    # renderer dependencies
+pnpm dev:app    # run the app with hot reload
+pnpm test       # Go and renderer tests
+pnpm check      # go vet and svelte-check
 ```
 
-Run the desktop app in development mode:
+## Building
 
 ```bash
-pnpm dev:app
+pnpm build      # the app, in bin/
+pnpm package    # Linux: .deb, .rpm and Arch packages; macOS: .app and .dmg; Windows: installer
 ```
 
-Run tests:
-
-```bash
-pnpm test
-cd svelte && pnpm check
-```
-
-## Packaging
-
-The Electron app is packaged with electron-forge on top of electron-vite and the SvelteKit static build. Output lands in `dist-forge/`.
-
-```bash
-pnpm package    # .app only, no installers
-pnpm make       # macOS: builds .app + .zip + .dmg
-```
-
-Notes:
-- Use Node 20/22 LTS to run `pnpm make` or `pnpm package`.
-- Only macOS makers build on a Mac. Other platform makers must run on their own host or CI.
-- `better-sqlite3` is rebuilt for Electron during packaging. Run `pnpm rebuild better-sqlite3` before standalone Electron tests if needed.
+Build on the platform you are targeting.
 
 ## Database and Storage
 
-- Migrations are stored in `electron/migrations/*.sql`.
+The library is one folder that holds `local.db` and `uploads/`:
 
-Data location:
-- Development DB: `svelte/local.db`
-- Production DB:
-  - macOS: `~/Library/Application Support/leaks-manager/local.db`
-  - Windows: `~/AppData/Roaming/leaks-manager/local.db`
-  - Linux: `~/.local/share/leaks-manager/local.db`
+- Development: `svelte/`
+- Release:
+  - macOS: `~/Library/Application Support/leaks-manager/`
+  - Windows: `%AppData%\leaks-manager\`
+  - Linux: `~/.config/leaks-manager/`
 
-Uploaded files:
-- Songs: `uploads/songs/`
-- Artwork: `uploads/artwork/`
+Set `LEAKS_MANAGER_DATA_DIR` to use another folder, such as a copy for testing.
 
-Both upload folders are created automatically.
+Songs are saved in `uploads/songs/` and artwork in `uploads/artwork/`. The app creates both.
 
 ## Metadata Workflow
 
-Primary workflow methods are in `electron/domain/workflows.ts`:
+An import calls the backend twice, both times in `internal/library/workflows.go`:
 
-1. `UploadAndExtractMetadata(files, albumID?)`
-- Saves uploaded files
-- Extracts metadata
-- Parses artists
-- Returns unmapped artists and extracted data
+1. `UploadAndExtractMetadata` saves the files, reads their tags, and returns the artists that the library doesn't know.
+2. The user maps those artists in the renderer.
+3. `CreateSongsWithMetadata` creates the songs and any new artists, matches producers from the filename, and writes tags back to each file.
 
-2. User maps artists in the renderer.
-
-3. `CreateSongsWithMetadata(input)`
-- Creates artists when requested
-- Associates songs, albums, and artwork
-- Matches producers from filename
-- Writes metadata back to each file
-
-Supported metadata writing target file formats:
-- MP3
-- FLAC
-- M4A
-- OGG/Vorbis
+Tags can be written to MP3, M4A, FLAC, and OGG files.
 
 ## Project Structure
 
 ```text
 .
-├── electron/
-│   ├── main.ts                # Electron lifecycle, DB, IPC, app protocol
-│   ├── preload.ts             # exposes window.api
-│   ├── channels.ts            # IPC channel map
-│   ├── ipc-handlers.ts        # IPC handler map
-│   ├── domain/                # CRUD, workflows, settings, initial data
-│   ├── db/                    # SQLite connection and migrations runner
-│   └── migrations/            # SQL migrations
+├── main.go                    # embeds the renderer and starts the app
+├── internal/
+│   ├── app/                   # window, methods the renderer calls, file routes
+│   ├── applemusic/            # Apple Music sync (macOS)
+│   ├── db/                    # SQLite connection and migrations
+│   ├── library/               # CRUD, import workflow, tag write-back, settings
+│   ├── metadata/              # reading and writing audio tags
+│   ├── models/                # types shared with the renderer
+│   └── storage/               # data folder and upload path guards
+├── build/                     # packaging for each platform
 └── svelte/                    # SvelteKit renderer
 ```
 
 ## Adding a Migration
 
-1. Add numbered files in `electron/migrations/`:
-- `00000x_name.up.sql`
-- `00000x_name.down.sql`
-2. Put forward SQL in `.up.sql`.
-3. Put rollback SQL in `.down.sql`.
-4. Restart the app.
+1. Add `00000N_name.up.sql` and `00000N_name.down.sql` to `internal/db/migrations/`.
+2. Restart the app. The `.up.sql` files are embedded in the binary and applied at startup.

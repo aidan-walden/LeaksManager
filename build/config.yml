@@ -10,7 +10,6 @@ dev_mode:
       - .git
       - node_modules
       - svelte
-      - electron
       - bin
     file:
       - '*_test.go'

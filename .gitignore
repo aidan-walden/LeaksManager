@@ -74,12 +74,6 @@ microservice/bin/fpcalc
 /build/windows/icon.ico
 /build/linux/icons/
 
-# electron-vite build output
-out/
-
-# electron-forge packaged output
-dist-forge/
-
 # graphify
 graphify-out/
 
