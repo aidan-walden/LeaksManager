@@ -1,0 +1,27 @@
+version: '3'
+
+vars:
+  EXE: '{{.BIN_DIR}}/{{.APP_NAME}}.exe'
+
+tasks:
+  # Needs no C compiler, so this one also works from Linux and macOS.
+  build:
+    deps: [':build:renderer', ':generate:icons']
+    cmds:
+      - wails3 generate syso -arch {{ARCH}} -icon build/windows/icon.ico -manifest build/windows/wails.exe.manifest -info build/windows/info.json -out wails_windows_{{ARCH}}.syso
+      - go build {{.PRODUCTION_FLAGS}} -ldflags="-w -s -H windowsgui" -o {{.EXE}} .
+    env:
+      GOOS: windows
+      CGO_ENABLED: '0'
+
+  package:
+    summary: Creates an installer. Needs NSIS (makensis) on the PATH.
+    deps: [build]
+    dir: build/windows/nsis
+    cmds:
+      - wails3 generate webview2bootstrapper -dir .
+      - makensis -DARG_WAILS_{{ARCH | upper}}_BINARY={{.ROOT_DIR}}/{{.EXE}} project.nsi
+
+  run:dev:
+    cmds:
+      - '{{.EXE}}'

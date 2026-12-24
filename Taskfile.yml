@@ -1,0 +1,67 @@
+version: '3'
+
+includes:
+  linux: ./build/linux/Taskfile.yml
+  darwin: ./build/darwin/Taskfile.yml
+  windows: ./build/windows/Taskfile.yml
+
+vars:
+  APP_NAME: leaks-manager
+  BIN_DIR: bin
+  BINDINGS_DIR: svelte/src/lib/ipc/generated
+  PRODUCTION_FLAGS: -tags production -trimpath -buildvcs=false
+
+tasks:
+  dev:
+    summary: Runs the app with hot reload
+    deps: [install]
+    cmds:
+      - wails3 dev -config ./build/config.yml -port 5173
+
+  build:
+    summary: Builds the app for this platform into bin/
+    cmds:
+      - task: '{{OS}}:build'
+
+  package:
+    summary: Packages the app for this platform into bin/
+    cmds:
+      - task: '{{OS}}:package'
+
+  generate:bindings:
+    summary: Regenerates the TypeScript bindings. Commit the result.
+    cmds:
+      - wails3 generate bindings -ts -i -noevents -clean=true -d {{.BINDINGS_DIR}} ./internal/app
+
+  # The rest are steps of the tasks above.
+
+  install:
+    internal: true
+    run: once
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  build:renderer:
+    internal: true
+    deps: [install]
+    cmds:
+      - pnpm --filter ./svelte build
+
+  build:dev:
+    summary: Builds the Go side for `wails3 dev`
+    cmds:
+      - task: generate:bindings
+      - go build -buildvcs=false -o {{.BIN_DIR}}/{{.APP_NAME}}{{exeExt}} .
+
+  run:dev:
+    summary: Runs what build:dev built
+    cmds:
+      - task: '{{OS}}:run:dev'
+
+  generate:icons:
+    internal: true
+    dir: build
+    sources: [appicon.png]
+    generates: [darwin/icons.icns, windows/icon.ico, linux/icons/*.png]
+    cmds:
+      - wails3 generate icons -input appicon.png -macfilename darwin/icons.icns -windowsfilename windows/icon.ico -linuxoutputdir linux/icons -linuxsizes 16,32,48,64,128,256,512

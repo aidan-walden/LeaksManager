@@ -42,6 +42,7 @@
 		"vitest": "^3.2.4"
 	},
 	"dependencies": {
+		"@wailsio/runtime": "3.2.0",
 		"mode-watcher": "^1.1.0"
 	}
 }

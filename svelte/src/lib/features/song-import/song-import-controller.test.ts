@@ -1,21 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SongImportController } from './song-import-controller.svelte';
-
-const fileReaderState = vi.hoisted(() => ({
-	result: 'data:audio/mpeg;base64,ZmFrZQ=='
-}));
-
-class MockFileReader {
-	result: string | ArrayBuffer | null = null;
-	error: DOMException | null = null;
-	onload: null | (() => void) = null;
-	onerror: null | (() => void) = null;
-
-	readAsDataURL() {
-		this.result = fileReaderState.result;
-		this.onload?.();
-	}
-}
 
 describe('SongImportController', () => {
 	const ipcActions = {
@@ -24,11 +8,9 @@ describe('SongImportController', () => {
 		cleanupFiles: vi.fn()
 	};
 	const onComplete = vi.fn().mockResolvedValue(undefined);
-	const originalFileReader = globalThis.FileReader;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		globalThis.FileReader = MockFileReader as unknown as typeof FileReader;
 		ipcActions.createSongsWithMetadata.mockResolvedValue([{ id: 1 }]);
 	});
 
@@ -193,9 +175,5 @@ describe('SongImportController', () => {
 		expect(ipcActions.createSongsWithMetadata).not.toHaveBeenCalled();
 		expect(controller.showArtistMappingDialog).toBe(false);
 		expect(onComplete).toHaveBeenCalled();
-	});
-
-	afterEach(() => {
-		globalThis.FileReader = originalFileReader;
 	});
 });

@@ -1,6 +1,7 @@
 import type { FileUpload } from '$lib/ipc';
 
-// Reads a File into the base64 shape the upload IPC methods accept.
+// Reads a small File into the base64 shape that UploadAlbumArt takes. Songs are too big for
+// that and go through stageUpload.
 export async function fileToUpload(file: File): Promise<FileUpload> {
 	const base64Data = await new Promise<string>((resolve, reject) => {
 		const reader = new FileReader();
