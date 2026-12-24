@@ -451,11 +451,7 @@ func TestCoverKeepsOtherImages(t *testing.T) {
 
 func TestCorruptFile(t *testing.T) {
 	for _, ext := range []string{"mp3", "m4a", "flac", "ogg", "oga"} {
-		// FLAC data has a bit pattern that TagLib takes for an MPEG header.
-		contents := map[string][]byte{"text": []byte("not audio"), "empty": nil}
-		if ext != "flac" {
-			contents["flac"] = readFile(t, "testdata/clip.flac")
-		}
+		contents := map[string][]byte{"text": []byte("not audio"), "empty": nil, "bad FLAC": []byte("fLaC, but not really")}
 		for name, content := range contents {
 			t.Run(ext+"/"+name, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "corrupt."+ext)
@@ -468,6 +464,28 @@ func TestCorruptFile(t *testing.T) {
 				}
 				if !bytes.Equal(readFile(t, path), content) {
 					t.Error("the file changed")
+				}
+				assertOnlyFile(t, path)
+			})
+		}
+	}
+}
+
+func TestMisnamedFile(t *testing.T) {
+	clips := []string{"mp3", "m4a", "flac", "ogg"}
+	for _, content := range clips {
+		for _, ext := range clips {
+			t.Run(content+" named "+ext, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "song."+ext)
+				writeFile(t, path, readFile(t, "testdata/clip."+content))
+				write(t, path, sampleTags(t))
+				got, err := Read(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				equal(t, "title", *got.Title, sampleTags(t).Title)
+				if got.Duration == nil || got.Artwork == nil {
+					t.Errorf("duration %v, artwork %v", got.Duration, got.Artwork)
 				}
 				assertOnlyFile(t, path)
 			})

@@ -50,9 +50,22 @@ type Tags struct {
 func Read(fullPath string) (meta models.ExtractedMetadata, err error) {
 	defer recoverTagLib(&err)
 
-	// TagLib reports a missing file as an invalid one.
-	if _, err := os.Stat(fullPath); err != nil {
+	ext, err := audioExt(fullPath)
+	if err != nil {
 		return meta, err
+	}
+	if !strings.EqualFold(ext, filepath.Ext(fullPath)) {
+		// TagLib picks the format by extension, so read a copy that has the right one.
+		tmp, err := os.CreateTemp("", "leaks-manager-*"+ext)
+		if err != nil {
+			return meta, err
+		}
+		defer os.Remove(tmp.Name())
+		_, err = copyInto(tmp, fullPath)
+		if err := errors.Join(err, tmp.Close()); err != nil {
+			return meta, err
+		}
+		fullPath = tmp.Name()
 	}
 	props, err := readProperties(fullPath)
 	if err != nil {
@@ -99,7 +112,11 @@ func Write(fullPath string, tags Tags) (err error) {
 		return fmt.Errorf("writing support for %s not yet implemented", ext)
 	}
 
-	// TagLib picks the format by extension, so the copy keeps it.
+	// TagLib picks the format by extension, so the copy gets the one that fits its content.
+	ext, err = audioExt(fullPath)
+	if err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(fullPath), ".tmp-*"+ext)
 	if err != nil {
 		return err
@@ -129,6 +146,40 @@ func Write(fullPath string, tags Tags) (err error) {
 		return err
 	}
 	return os.Rename(tmp.Name(), fullPath)
+}
+
+// audioExt returns the extension that matches the file's content. Downloads are often
+// misnamed, such as an M4A called .mp3. It keeps the file's own extension when that fits or
+// the content isn't recognised.
+func audioExt(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var head [8]byte
+	if _, err := io.ReadFull(f, head[:]); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", err
+	}
+
+	ext := filepath.Ext(path)
+	fits := func(exts ...string) string {
+		if slices.Contains(exts, strings.ToLower(ext)) {
+			return ext
+		}
+		return exts[0]
+	}
+	switch {
+	case string(head[:4]) == "fLaC":
+		return fits(".flac"), nil
+	case string(head[:4]) == "OggS":
+		return fits(".ogg", ".oga", ".opus"), nil
+	case string(head[4:]) == "ftyp":
+		return fits(".m4a", ".mp4", ".m4b", ".m4p"), nil
+	case string(head[:3]) == "ID3":
+		return fits(".mp3", ".flac", ".aac", ".wav", ".aiff", ".aif"), nil // ID3 can precede any of these
+	}
+	return ext, nil
 }
 
 func copyInto(dst *os.File, srcPath string) (os.FileMode, error) {
