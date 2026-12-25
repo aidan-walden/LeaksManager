@@ -3,12 +3,17 @@
 	import AlbumsTab from './inner-view/albums-tab.svelte';
 	import ArtistsTab from './inner-view/artists-tab.svelte';
 	import ProducersTab from './inner-view/producers-tab.svelte';
+	import CatalogTab from './inner-view/catalog-tab.svelte';
+	import { onMount } from 'svelte';
+	import { Events } from '@wailsio/runtime';
 	import { invalidateAll } from '$app/navigation';
+	import { CatalogController } from '$lib/features/catalog/catalog-controller.svelte';
 	import { SongImportController } from '$lib/features/song-import/song-import-controller.svelte';
 	import { getAppServicesContext } from '$lib/contexts/app-services';
 	import ArtistMappingDialog from '$lib/components/artist-mapping-dialog.svelte';
+	import AlbumMappingDialog from '$lib/components/catalog/album-mapping-dialog.svelte';
 	import ArtworkChoiceDialog from '$lib/components/artwork-choice-dialog.svelte';
-	import type { InitialData } from '$lib/ipc';
+	import type { CatalogDownload, InitialData } from '$lib/ipc';
 
 	let { tab, data }: { tab: string; data: InitialData } = $props();
 
@@ -18,6 +23,14 @@
 	const songImport = new SongImportController({
 		onComplete: () => invalidateAll(),
 		ipcActions
+	});
+	const catalog = new CatalogController({ onLibraryChange: () => invalidateAll(), ipcActions });
+
+	onMount(() => {
+		void catalog.loadDownloads();
+		return Events.On('catalog-downloads', ({ data }: { data: CatalogDownload[] }) =>
+			catalog.updateDownloads(data)
+		);
 	});
 </script>
 
@@ -42,6 +55,8 @@
 	<ArtistsTab artists={data.artists} {defaultThumbnail} />
 {:else if tab === 'producers'}
 	<ProducersTab producers={data.producers} artists={data.artists} />
+{:else if tab === 'catalog'}
+	<CatalogTab {catalog} albums={data.albums} {defaultThumbnail} />
 {/if}
 
 <!-- Artist Mapping Dialog -->
@@ -59,3 +74,27 @@
 	filesWithArtwork={songImport.filesWithArtworkCount}
 	onChoice={songImport.handleArtworkChoice}
 />
+
+<!-- Questions about catalog downloads, which go on in every view -->
+{#if catalog.albumQuestion}
+	{#key catalog.albumQuestion}
+		<AlbumMappingDialog
+			album={catalog.albumQuestion.album}
+			remaining={catalog.albumQuestion.remaining}
+			localAlbums={data.albums}
+			{defaultThumbnail}
+			onChoose={(localAlbumId) => catalog.chooseAlbum(localAlbumId)}
+			onCancel={() => catalog.albumQuestion?.settle(false)}
+		/>
+	{/key}
+{:else if catalog.artistQuestion && !songImport.showArtistMappingDialog}
+	{#key catalog.artistQuestion}
+		<ArtistMappingDialog
+			open={true}
+			unmappedArtists={catalog.artistQuestion}
+			existingArtists={data.artists}
+			onResolve={(mapping) => catalog.resolveArtists(mapping)}
+			onCancel={() => catalog.resolveArtists(null)}
+		/>
+	{/key}
+{/if}

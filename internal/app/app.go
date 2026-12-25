@@ -29,7 +29,9 @@ func Run(build fs.FS) error {
 		return showStartupError(err)
 	}
 
-	service := newService(library.New(conn, paths.StaticPath), paths.StaticPath)
+	lib := library.New(conn, paths.StaticPath)
+	service := newService(lib, paths.StaticPath)
+	service.catalog = newCatalog(conn, lib, paths.StaticPath)
 	service.syncer.ConfirmOpen = confirmOpenMusic
 	service.reveal = revealFile
 
@@ -46,6 +48,7 @@ func Run(build fs.FS) error {
 		},
 		// Not a defer: on macOS the process can exit without Run returning.
 		OnShutdown: func() {
+			service.catalog.Close()
 			if err := service.account.Close(); err != nil {
 				log.Printf("close Apple account: %v", err)
 			}

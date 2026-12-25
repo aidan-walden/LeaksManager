@@ -31,11 +31,14 @@ func newTestService(t *testing.T) *Service {
 // Every exported method is callable from the page, so adding one should be deliberate.
 func TestServiceExposesOnlyTheRendererAPI(t *testing.T) {
 	want := []string{
-		"CancelAppleSignIn", "CleanupFiles", "CreateAlbum", "CreateArtist", "CreateProducerWithAliases",
-		"CreateSongsWithMetadata", "DeleteAlbum", "DeleteProducer", "DeleteSong",
-		"GetAppleAccount", "GetInitialData", "GetSongsCount", "GetSongsReadable",
-		"ShowInFileExplorer", "SignInToApple", "SignOutOfApple", "SubmitAppleCode",
-		"SyncSongsToAppleMusic", "UpdateAlbum", "UpdateProducerWithAliases",
+		"AddCatalogSource", "CancelAppleSignIn", "CancelCatalogDownloads", "CleanupFiles",
+		"ClearFinishedCatalogDownloads", "CreateAlbum", "CreateArtist", "CreateProducerWithAliases",
+		"CreateSongsWithMetadata", "DeleteAlbum", "DeleteProducer", "DeleteSong", "GetAppleAccount",
+		"GetCatalogDownloads", "GetCatalogSongs", "GetCatalogSources", "GetCatalogTab", "GetInitialData",
+		"GetSongsCount", "GetSongsReadable", "MapCatalogAlbum", "PreviewCatalogSource",
+		"RefreshCatalogTab", "RemoveCatalogSource", "ResolveCatalogArtists", "SetCatalogMainArtist",
+		"ShowInFileExplorer", "SignInToApple", "SignOutOfApple", "StartCatalogDownloads",
+		"SubmitAppleCode", "SyncSongsToAppleMusic", "UpdateAlbum", "UpdateProducerWithAliases",
 		"UpdateSettings", "UpdateSong", "UploadAlbumArt", "UploadAndExtractMetadata",
 		"UseAppleSecurityKey", "WriteAlbumMetadata", "WriteProducerMetadata", "WriteSongMetadata",
 	}

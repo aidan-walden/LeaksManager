@@ -18,6 +18,16 @@ export type Result<T> = FromGo<ListNotNull<T>>;
 export type AlbumSummary = Result<Models.AlbumSummary>;
 export type Artist = Result<Models.Artist>;
 export type BatchResult = Result<Models.BatchResult>;
+export type CatalogAlbum = Result<Models.CatalogAlbum>;
+export type CatalogDownload = Result<Models.CatalogDownload>;
+export type CatalogPreview = Result<Models.CatalogPreview>;
+export type CatalogProblem = Result<Models.CatalogProblem>;
+export type CatalogQuery = Result<Models.CatalogQuery>;
+export type CatalogSong = Result<Models.CatalogSong>;
+export type CatalogSongPage = Result<Models.CatalogSongPage>;
+export type CatalogSource = Result<Models.CatalogSource>;
+export type CatalogTab = Result<Models.CatalogTab>;
+export type CatalogTabView = Result<Models.CatalogTabView>;
 export type InitialData = Result<Models.InitialData>;
 export type ProducerWithAliases = Result<Models.ProducerWithAliases>;
 export type Settings = Result<Models.Settings>;
@@ -25,10 +35,11 @@ export type SongImportDraft = Result<Models.SongImportDraft>;
 export type SongReadable = Result<Models.SongReadable>;
 
 // 'CREATE_NEW' stands for a new artist with the parsed name. Go uses null for that.
+export type ArtistMapping = Record<string, number | 'CREATE_NEW'>;
 export type CreateSongsInput = Omit<
 	Result<Models.CreateSongsWithMetadataInput>,
 	'artistMapping'
-> & { artistMapping: Record<string, number | 'CREATE_NEW'> };
+> & { artistMapping: ArtistMapping };
 
 // A small file, such as album art, that fits in a call's arguments.
 export type FileUpload = { filename: string; base64Data: string };

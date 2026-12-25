@@ -19,8 +19,19 @@ import * as models$0 from "../models/models.js";
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function AddCatalogSource(sheetURL: string, mainArtist: string): $CancellablePromise<models$0.CatalogSourceResult> {
+    return $Call.ByID(3058014187, sheetURL, mainArtist);
+}
+
 export function CancelAppleSignIn(loginID: string): $CancellablePromise<void> {
     return $Call.ByID(1371119552, loginID);
+}
+
+/**
+ * CancelCatalogDownloads cancels the given downloads, or all of them if there are none.
+ */
+export function CancelCatalogDownloads(ids: number[] | null): $CancellablePromise<void> {
+    return $Call.ByID(1098779066, ids);
 }
 
 /**
@@ -28,6 +39,10 @@ export function CancelAppleSignIn(loginID: string): $CancellablePromise<void> {
  */
 export function CleanupFiles(relPaths: string[] | null): $CancellablePromise<number> {
     return $Call.ByID(817115155, relPaths);
+}
+
+export function ClearFinishedCatalogDownloads(): $CancellablePromise<void> {
+    return $Call.ByID(1124996831);
 }
 
 export function CreateAlbum(input: models$0.CreateAlbumInput): $CancellablePromise<models$0.Album> {
@@ -68,6 +83,22 @@ export function GetAppleAccount(): $CancellablePromise<models$0.AppleAccount> {
     return $Call.ByID(4032720707);
 }
 
+export function GetCatalogDownloads(): $CancellablePromise<models$0.CatalogDownload[] | null> {
+    return $Call.ByID(3111681076);
+}
+
+export function GetCatalogSongs(query: models$0.CatalogQuery, limit: number, offset: number): $CancellablePromise<models$0.CatalogSongPage> {
+    return $Call.ByID(655804403, query, limit, offset);
+}
+
+export function GetCatalogSources(): $CancellablePromise<models$0.CatalogSource[] | null> {
+    return $Call.ByID(2631878039);
+}
+
+export function GetCatalogTab(sourceID: number, gid: string): $CancellablePromise<models$0.CatalogTabView> {
+    return $Call.ByID(136622914, sourceID, gid);
+}
+
 export function GetInitialData(): $CancellablePromise<models$0.InitialData> {
     return $Call.ByID(2471412752);
 }
@@ -78,6 +109,44 @@ export function GetSongsCount(): $CancellablePromise<number> {
 
 export function GetSongsReadable(limit: number, offset: number): $CancellablePromise<models$0.SongReadable[] | null> {
     return $Call.ByID(3789225294, limit, offset);
+}
+
+/**
+ * MapCatalogAlbum chooses the local album for a catalog album's songs. Without a local
+ * album it creates one.
+ */
+export function MapCatalogAlbum(sourceID: number, gid: string, albumKey: string, localAlbumID: number | null): $CancellablePromise<number> {
+    return $Call.ByID(1658977004, sourceID, gid, albumKey, localAlbumID);
+}
+
+/**
+ * PreviewCatalogSource says what a sheet's link leads to, without adding it.
+ */
+export function PreviewCatalogSource(sheetURL: string): $CancellablePromise<models$0.CatalogPreview> {
+    return $Call.ByID(2982384246, sheetURL);
+}
+
+/**
+ * RefreshCatalogTab fetches a tab again, or for the first time.
+ */
+export function RefreshCatalogTab(sourceID: number, gid: string): $CancellablePromise<models$0.CatalogSourceResult> {
+    return $Call.ByID(1122254669, sourceID, gid);
+}
+
+export function RemoveCatalogSource(sourceID: number): $CancellablePromise<void> {
+    return $Call.ByID(3332458778, sourceID);
+}
+
+/**
+ * ResolveCatalogArtists answers the downloads that wait for unknown artists. A null mapping
+ * cancels them.
+ */
+export function ResolveCatalogArtists(artistMapping: { [_ in string]?: number | null } | null): $CancellablePromise<void> {
+    return $Call.ByID(500591989, artistMapping);
+}
+
+export function SetCatalogMainArtist(sourceID: number, mainArtist: string): $CancellablePromise<void> {
+    return $Call.ByID(868961257, sourceID, mainArtist);
 }
 
 /**
@@ -96,6 +165,10 @@ export function SignInToApple(username: string, password: string): $CancellableP
 
 export function SignOutOfApple(): $CancellablePromise<void> {
     return $Call.ByID(3201287266);
+}
+
+export function StartCatalogDownloads(input: models$0.CatalogDownloadInput): $CancellablePromise<models$0.CatalogDownloadStart> {
+    return $Call.ByID(2869563092, input);
 }
 
 export function SubmitAppleCode(loginID: string, code: string): $CancellablePromise<void> {

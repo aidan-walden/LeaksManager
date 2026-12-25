@@ -34,6 +34,9 @@ type Category string
 const (
 	Songs   Category = "songs"
 	Artwork Category = "artwork"
+	// Catalog holds artwork from Google Sheets and unfinished downloads. The app can fetch
+	// all of it again.
+	Catalog Category = "catalog"
 )
 
 // Paths locates the library. StaticPath is the folder that contains uploads/.
@@ -69,7 +72,7 @@ func (p Paths) EnsureDirs() error {
 	if err := os.MkdirAll(filepath.Dir(p.DBPath), 0o755); err != nil {
 		return err
 	}
-	for _, c := range []Category{Songs, Artwork} {
+	for _, c := range []Category{Songs, Artwork, Catalog} {
 		if err := os.MkdirAll(filepath.Join(p.StaticPath, UploadsRoot, string(c)), 0o755); err != nil {
 			return err
 		}
@@ -127,19 +130,16 @@ func normalizeFilename(filename string) (string, error) {
 // SaveBase64 writes an uploaded file under uploads/{category}/ and returns its stored path.
 // A random token keeps names unique when a bulk import saves two files in one millisecond.
 func SaveBase64(staticPath string, category Category, filename, base64Data string) (string, error) {
-	safe, err := normalizeFilename(filename)
-	if err != nil {
-		return "", err
-	}
 	data, err := base64.StdEncoding.DecodeString(base64Data)
 	if err != nil {
 		return "", fmt.Errorf("decode upload: %w", err)
 	}
-	var token [6]byte
-	rand.Read(token[:])
-	relPath := path.Join(UploadsRoot, string(category),
-		fmt.Sprintf("%d-%s-%s", time.Now().UnixMilli(), hex.EncodeToString(token[:]), safe))
-	fullPath, err := UploadsFilePath(staticPath, relPath)
+	return Save(staticPath, category, filename, data)
+}
+
+// Save is SaveBase64 for data that isn't encoded.
+func Save(staticPath string, category Category, filename string, data []byte) (string, error) {
+	relPath, fullPath, err := newUpload(staticPath, category, filename)
 	if err != nil {
 		return "", err
 	}
@@ -148,6 +148,30 @@ func SaveBase64(staticPath string, category Category, filename, base64Data strin
 		return "", err
 	}
 	return relPath, nil
+}
+
+// Adopt moves a file that is already in the data folder to uploads/{category}/ and returns
+// its stored path.
+func Adopt(staticPath string, category Category, filename, oldPath string) (string, error) {
+	relPath, fullPath, err := newUpload(staticPath, category, filename)
+	if err != nil {
+		return "", err
+	}
+	return relPath, os.Rename(oldPath, fullPath)
+}
+
+// newUpload picks a free path for an upload.
+func newUpload(staticPath string, category Category, filename string) (relPath, fullPath string, err error) {
+	safe, err := normalizeFilename(filename)
+	if err != nil {
+		return "", "", err
+	}
+	var token [6]byte
+	rand.Read(token[:])
+	relPath = path.Join(UploadsRoot, string(category),
+		fmt.Sprintf("%d-%s-%s", time.Now().UnixMilli(), hex.EncodeToString(token[:]), safe))
+	fullPath, err = UploadsFilePath(staticPath, relPath)
+	return relPath, fullPath, err
 }
 
 // CleanupFiles deletes uploaded files, skipping any it can't, and returns how many it deleted.

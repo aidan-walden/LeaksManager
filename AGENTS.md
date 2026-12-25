@@ -53,6 +53,7 @@ JSON contract (`internal/models/models.go`): a nullable output is a pointer with
 - `internal/icloud/` signs in to Apple and uploads to the iCloud Music Library through the unofficial `amcore-hiro-go` SDK. It works on every platform. Never log a sign-in's arguments. `signin.go` asks `grandslam` first whether the account has security keys, because the SDK's sign-in only knows codes.
 - `internal/grandslam/` signs in to Apple's GrandSlam service and trades a confirmed security key for a token that the SDK takes as the password. It links to one unexported SDK function; `TestProvisionOptionsMatchTheSDK` guards it when the SDK is updated. `grandslamtest` is a fake Apple for tests: never test with a real account.
 - `internal/securitykey/` gets a signature from a FIDO2 key, over USB or through `webauthn.dll` on Windows.
+- `internal/catalog/` reads Google Sheets trackers, caches them, and downloads their songs. Sheets and downloads are untrusted: make every request through `request` in `client.go`, which refuses private addresses. It never writes library tables itself.
 - `internal/storage/` finds the data folder and guards upload paths. Any path from the renderer must go through `UploadsFilePath`.
 - `internal/db/` opens SQLite and runs migrations.
 
@@ -68,6 +69,16 @@ The import is two-phase by design:
 It returns an error only if it created no songs, because the renderer deletes every upload after an error.
 
 Tags can be written to MP3, M4A, FLAC, and OGG.
+
+## Catalog
+
+`parse.go` reads a sheet's public HTML view, so it also works for sheets with downloads disabled. Each tab is cached as JSON in `catalog_tabs`, and a failed refresh keeps that copy.
+
+- **What the sheet lists wins, field by field.** Listed artists and producers are found or created by their exact names. Only a field that the sheet lacks (`???` counts as lacking) uses the file's tags, artist mapping or producer aliases. See `internal/library/catalog.go`.
+- **Every catalog album maps to a local album**, which the user chooses once. `StartCatalogDownloads` starts nothing while an album in the batch has no mapping. Deleting the local album deletes the mapping, so the user is asked again.
+- Mappings and download records use the spreadsheet's ID and keys made from names, never row IDs, so they survive a refresh.
+- To support another file host, add it to `hosts.go`. Only use a host's ordinary public download. Anything that needs a login or captcha opens in the browser.
+- Go reports download progress with the `catalog-downloads` event.
 
 ## Database & Migrations
 

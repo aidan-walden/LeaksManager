@@ -3,6 +3,8 @@
 
 export {
     AppleMusicMethod,
+    CatalogDownloadStatus,
+    CatalogProblemKind,
     SyncStatus
 } from "./models.js";
 
@@ -16,6 +18,20 @@ export type {
     Artist,
     ArtworkData,
     BatchResult,
+    CatalogAlbum,
+    CatalogDownload,
+    CatalogDownloadInput,
+    CatalogDownloadStart,
+    CatalogLink,
+    CatalogPreview,
+    CatalogProblem,
+    CatalogQuery,
+    CatalogSong,
+    CatalogSongPage,
+    CatalogSource,
+    CatalogSourceResult,
+    CatalogTab,
+    CatalogTabView,
     CreateAlbumInput,
     CreateArtistInput,
     CreateProducerInput,

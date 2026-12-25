@@ -241,7 +241,7 @@ func TestCancelledImportDeletesUploads(t *testing.T) {
 	draft := f.draft("a.mp3")
 	ctx, cancel := context.WithCancel(f.ctx)
 	cancel()
-	if _, err := f.importSong(ctx, draft, nil); err == nil {
+	if _, err := f.importSong(ctx, draft, nil, nil); err == nil {
 		t.Error("no error")
 	}
 	equal(t, "files", f.files("songs"), []string{})
