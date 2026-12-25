@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 
 	"leaks-manager/internal/metadata"
+	"leaks-manager/internal/models"
 )
 
 const testdata = "../metadata/testdata/"
@@ -50,11 +52,12 @@ func newSong(file string) Song {
 
 func push(t *testing.T, cloud *fakeCloud, song Song) (string, bool, error) {
 	t.Helper()
-	library, err := OpenLibrary(t.Context(), cloud)
+	library, err := OpenLibrary(t.Context(), "a", cloud)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return library.Push(t.Context(), song)
+	track, added, err := library.Push(t.Context(), song)
+	return track.ID, added, err
 }
 
 func TestPushUploadsNewSongs(t *testing.T) {
@@ -112,6 +115,42 @@ func TestPushEditsTheSongsOwnTrack(t *testing.T) {
 	}
 	if e.Genre != nil {
 		t.Error("an unknown genre was sent")
+	}
+}
+
+func TestPushSendsOnlyTheEdit(t *testing.T) {
+	cloud := fakeCloud{tracks: []cloudlibrary.TrackItem{{CloudID: 2, UniversalID: "i.b", Title: "Old", Artist: "A & B", Year: 1999, TrackCount: 12}}}
+	song := newSong("clip.mp3")
+	song.ID, song.Known, song.Edit = "i.b", true, &models.ICloudEdit{}
+	if _, _, err := push(t, &cloud, song); err != nil || len(cloud.edits) != 0 {
+		t.Errorf("nothing changed: %v, %+v", err, cloud.edits)
+	}
+	song.Edit = &models.ICloudEdit{Title: new("New"), Genre: new(""), Year: new(0)}
+	library, err := OpenLibrary(t.Context(), "a", &cloud)
+	if err != nil {
+		t.Fatal(err)
+	}
+	track, _, err := library.Push(t.Context(), song)
+	want := cloudlibrary.TrackEdit{CloudID: 2, Title: new("New"), Genre: new(""), Year: new(uint16(0))} // cleared, not left out
+	if err != nil || !reflect.DeepEqual(cloud.edits, []cloudlibrary.TrackEdit{want}) {
+		t.Errorf("edits = %+v, %v", cloud.edits, err)
+	}
+	if got := (models.ICloudTags{Title: "New", Artist: "A & B"}); track.Tags != got {
+		t.Errorf("the track is now %+v", track.Tags)
+	}
+	// Even if everything is sent, the number of songs in the local album says nothing.
+	song.Edit = nil
+	if _, _, err := push(t, &cloud, song); err != nil || cloud.edits[1].TrackCount != nil {
+		t.Errorf("track count: %+v, %v", cloud.edits, err)
+	}
+}
+
+func TestPushDoesNotBringBackADeletedSong(t *testing.T) {
+	var cloud fakeCloud
+	song := newSong("clip.mp3")
+	song.ID, song.Known = "i.gone", true
+	if _, _, err := push(t, &cloud, song); !errors.Is(err, ErrMissing) || cloud.uploads != nil {
+		t.Errorf("err = %v, %d uploads", err, len(cloud.uploads))
 	}
 }
 

@@ -559,6 +559,11 @@ export interface Song {
     "duration": number | null;
     "filepath": string;
     "appleMusicId"?: string | null;
+
+    /**
+     * DeletedInAppleMusic keeps the song from being uploaded again until the user asks for it.
+     */
+    "deletedInAppleMusic": boolean;
     "createdAt": number;
     "updatedAt": number;
 }
@@ -589,6 +594,11 @@ export interface SongReadable {
     "duration": number | null;
     "filepath": string;
     "appleMusicId"?: string | null;
+
+    /**
+     * DeletedInAppleMusic keeps the song from being uploaded again until the user asks for it.
+     */
+    "deletedInAppleMusic": boolean;
     "createdAt": number;
     "updatedAt": number;
 

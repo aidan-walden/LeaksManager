@@ -30,6 +30,7 @@ type fake struct {
 	scripts   map[string]string
 	marked    map[int64]string
 	uploaded  map[int64]string
+	pushes    map[int64]models.ICloudPush
 	onCall    func(call string) error
 }
 
@@ -65,7 +66,7 @@ func (f *fake) EffectiveAlbumName(context.Context, models.SongReadable) (string,
 
 func (f *fake) WriteSongTags(context.Context, int64) error { return f.call("tags") }
 
-func (f *fake) MarkSongSynced(ctx context.Context, id int64, trackID string) error {
+func (f *fake) MarkSongSynced(ctx context.Context, id int64, trackID string, _ int64) error {
 	if err := errors.Join(f.call("mark"), ctx.Err()); err != nil {
 		return err
 	}
@@ -77,9 +78,24 @@ func (f *fake) SongTags(context.Context, int64) (metadata.Tags, string, error) {
 	return metadata.Tags{Title: "Song"}, "/static/song.mp3", nil
 }
 
-func (f *fake) MarkSongUploaded(_ context.Context, id int64, iCloudID string) error {
-	f.uploaded[id] = iCloudID
+func (f *fake) RefreshICloudTracks(_ context.Context, _ string, tracks []models.ICloudTrack) error {
+	return f.call(fmt.Sprintf("refresh %d", len(tracks)))
+}
+
+func (f *fake) PrepareICloudPush(_ context.Context, _ string, id int64) (models.ICloudPush, error) {
+	return f.pushes[id], f.call("prepare")
+}
+
+func (f *fake) MarkSongUploaded(_ context.Context, _ string, id int64, track models.ICloudTrack, push models.ICloudPush) error {
+	if !reflect.DeepEqual(push, f.pushes[id]) {
+		return fmt.Errorf("another push: %+v", push)
+	}
+	f.uploaded[id] = track.ID
 	return f.call("upload mark")
+}
+
+func (f *fake) MissICloudSong(_ context.Context, account, trackID string) error {
+	return f.call("missing " + account + " " + trackID)
 }
 
 func (f *fake) run(_ context.Context, name string, args ...string) (string, error) {
@@ -183,14 +199,19 @@ type fakeCloud struct {
 	err    error
 }
 
-func (c *fakeCloud) Push(_ context.Context, song icloud.Song) (string, bool, error) {
+func (c *fakeCloud) Account() string { return "a" }
+
+func (c *fakeCloud) Tracks() []models.ICloudTrack { return make([]models.ICloudTrack, 3) }
+
+func (c *fakeCloud) Push(_ context.Context, song icloud.Song) (models.ICloudTrack, bool, error) {
 	c.pushed = append(c.pushed, song)
-	return "i.1", song.ID == "", c.err
+	return models.ICloudTrack{ID: "i.1"}, song.ID == "", c.err
 }
 
 func TestUnofficialSDKUploadsWithoutTheMusicApp(t *testing.T) {
 	f := newFake(newSong(1, "MUSICAPP"), newSong(2, ""))
-	f.songs[1].ICloudID = new("i.old")
+	edit := &models.ICloudEdit{Title: new("Song")}
+	f.pushes = map[int64]models.ICloudPush{2: {ID: "i.old", Known: true, Edit: edit, ChangeCount: 4}}
 	f.method = models.UnofficialSDK
 	var cloud fakeCloud
 	s := f.syncer()
@@ -202,12 +223,12 @@ func TestUnofficialSDKUploadsWithoutTheMusicApp(t *testing.T) {
 	}
 	wantEqual(t, "added", result.AddedCount, 1)
 	wantEqual(t, "updated", result.UpdatedCount, 1)
-	wantEqual(t, "calls", f.calls, []string{"tags", "upload mark", "tags", "upload mark"})
+	wantEqual(t, "calls", f.calls, []string{"refresh 3", "tags", "prepare", "upload mark", "tags", "prepare", "upload mark"})
 	wantEqual(t, "uploaded", f.uploaded, map[int64]string{1: "i.1", 2: "i.1"})
 	tags := metadata.Tags{Title: "Song"}
 	wantEqual(t, "pushed", cloud.pushed, []icloud.Song{
 		{InMusicApp: true, Path: "/static/song.mp3", Tags: tags},
-		{ID: "i.old", Path: "/static/song.mp3", Tags: tags},
+		{ID: "i.old", Known: true, Edit: edit, Path: "/static/song.mp3", Tags: tags},
 	})
 }
 
@@ -227,6 +248,15 @@ func TestUnofficialSDKFailures(t *testing.T) {
 	}
 	wantEqual(t, "message", result.Results[0].ErrorMessage, "Failed to upload: boom")
 	wantEqual(t, "uploaded", len(f.uploaded), 0)
+
+	f.pushes = map[int64]models.ICloudPush{1: {ID: "i.old", Known: true}}
+	f.calls = nil
+	s.OpenCloud = func(context.Context) (CloudLibrary, error) { return &fakeCloud{err: icloud.ErrMissing}, nil }
+	if result, err = s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantEqual(t, "message", result.Results[0].ErrorMessage, icloud.ErrMissing.Error())
+	wantEqual(t, "calls", f.calls, []string{"refresh 3", "tags", "prepare", "missing a i.old"})
 }
 
 func TestSyncDoesNothingWhenImportIsOff(t *testing.T) {

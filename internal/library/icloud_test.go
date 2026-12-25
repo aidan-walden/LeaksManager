@@ -28,29 +28,50 @@ func remoteTrack(n int, change func(*models.ICloudTags)) models.ICloudTrack {
 	return models.ICloudTrack{ID: fmt.Sprintf("i.%d", n), CloudID: uint32(n), Tags: tags, DurationMS: 1000}
 }
 
-func (f fixture) save(account string, changes models.ICloudChanges) (int, error) {
+func (f fixture) save(account string, changes models.ICloudChanges) error {
 	f.t.Helper()
 	changes.Revision = max(changes.Revision, 1)
 	return f.SaveICloudChanges(f.ctx, account, changes)
 }
 
+// settle does what a sync does about tracks that Apple doesn't list, if a lookup doesn't find
+// them either.
+func (f fixture) settle(account string) (removed int, err error) {
+	f.t.Helper()
+	ids, err := f.ICloudTracksToLookUp(f.ctx, account)
+	noErr(f.t, err)
+	f.lookUp(account, models.ICloudNotFound, ids...)
+	return f.RemoveICloudDeletions(f.ctx, account)
+}
+
+func (f fixture) lookUp(account string, kind models.ICloudKind, ids ...string) {
+	f.t.Helper()
+	found := map[string]models.ICloudLookup{}
+	for _, id := range ids {
+		found[id] = models.ICloudLookup{Kind: kind}
+	}
+	noErr(f.t, f.SaveICloudLookups(f.ctx, account, found))
+}
+
+func (f fixture) presence(trackID string) string {
+	f.t.Helper()
+	var presence string
+	noErr(f.t, f.db.QueryRowContext(f.ctx, `SELECT presence FROM icloud_tracks WHERE track_id = ?`, trackID).Scan(&presence))
+	return presence
+}
+
 func (f fixture) saveFull(tracks ...models.ICloudTrack) {
 	f.t.Helper()
-	_, err := f.save(testAccount, models.ICloudChanges{Full: true, Tracks: tracks})
-	noErr(f.t, err)
+	noErr(f.t, f.save(testAccount, models.ICloudChanges{Full: true, Tracks: tracks}))
 }
 
 // importTracks brings the tracks in as the sync does, and returns the IDs of their songs.
 func (f fixture) importTracks(tracks ...models.ICloudTrack) []int64 {
 	f.t.Helper()
 	f.saveFull(tracks...)
-	uploaded := map[string]bool{}
-	for _, track := range tracks {
-		uploaded[track.ID] = true
-	}
-	noErr(f.t, f.SortICloudTracks(f.ctx, testAccount, tracks, uploaded))
 	ids := make([]int64, len(tracks))
 	for i, track := range tracks {
+		f.lookUp(testAccount, models.ICloudUploaded, track.ID)
 		f.importTrack(track, nil)
 		ids[i] = f.songOf(track.ID)
 	}
@@ -74,9 +95,8 @@ func (f fixture) songOf(trackID string) int64 {
 // edit sends a changed track and applies it.
 func (f fixture) edit(track models.ICloudTrack) (changed bool) {
 	f.t.Helper()
-	_, err := f.save(testAccount, models.ICloudChanges{Tracks: []models.ICloudTrack{track}})
-	noErr(f.t, err)
-	changed, err = f.UpdateFromICloud(f.ctx, testAccount, track.ID)
+	noErr(f.t, f.save(testAccount, models.ICloudChanges{Tracks: []models.ICloudTrack{track}}))
+	changed, err := f.UpdateFromICloud(f.ctx, testAccount, track.ID)
 	noErr(f.t, err)
 	return changed
 }
@@ -114,11 +134,9 @@ func TestImportICloudTrackUsesApplesTags(t *testing.T) {
 	equal(t, "title in the file", *meta.Title, "Song 1")
 
 	// The push must have nothing to change right after an import.
-	local, err := f.pushedTags(f.ctx, id)
+	push, err := f.PrepareICloudPush(f.ctx, testAccount, id)
 	noErr(t, err)
-	want := track.Tags
-	want.Artist = local.Artist // written the app's way
-	equal(t, "tags of a push", local, want)
+	equal(t, "edit", *push.Edit, models.ICloudEdit{})
 }
 
 func TestImportICloudTrackReusesAlbums(t *testing.T) {
@@ -170,8 +188,8 @@ func TestLinkICloudSongs(t *testing.T) {
 	tracks := []models.ICloudTrack{remoteTrack(1, nil), remoteTrack(2, nil), remoteTrack(3, nil)}
 	f.saveFull(tracks...)
 	noErr(t, f.LinkICloudSongs(f.ctx, testAccount))
-	noErr(t, f.SortICloudTracks(f.ctx, testAccount, tracks[1:], map[string]bool{"i.2": true, "i.3": true}))
-	noErr(t, f.LinkICloudSongs(f.ctx, testAccount))
+	f.lookUp(testAccount, models.ICloudUploaded, "i.2", "i.3")
+	noErr(t, f.LinkICloudSongsByName(f.ctx, testAccount))
 
 	equal(t, "pushed", f.songOf("i.1"), pushed)
 	equal(t, "lost ID", f.songOf("i.2"), lostID)
@@ -186,12 +204,14 @@ func TestLinkICloudSongs(t *testing.T) {
 	equal(t, "name", f.readable(pushed).Name, "Renamed here")
 
 	// Songs that the user added stay, whatever happens in iCloud.
-	removed, err := f.save(testAccount, models.ICloudChanges{Deleted: []uint32{1, 2}})
+	noErr(t, f.save(testAccount, models.ICloudChanges{Deleted: []uint32{1, 2}}))
+	removed, err := f.settle(testAccount)
 	noErr(t, err)
 	equal(t, "removed", removed, 0)
 	equal(t, "songs", f.int(`SELECT COUNT(*) FROM songs`), 3)
-	equal(t, "links", f.int(`SELECT COUNT(icloud_id) FROM songs`), 0)
-	equal(t, "still synced, so no upload by itself", f.int(`SELECT synced FROM songs WHERE id = ?`, lostID), 1)
+	equal(t, "deleted in Apple Music", f.readable(pushed).DeletedInAppleMusic && f.readable(lostID).DeletedInAppleMusic, true)
+	f.exec(`UPDATE songs SET year = 1999`)
+	equal(t, "to push", len(f.unsynced()), 1) // Song 3
 }
 
 func TestRemoteEditsComeDownFieldByField(t *testing.T) {
@@ -227,7 +247,7 @@ func TestRemoteEditsComeDownFieldByField(t *testing.T) {
 	equal(t, "incomplete entry", f.edit(track), false)
 }
 
-func TestLocalEditsWin(t *testing.T) {
+func TestLocalEditsWinWithoutHoldingUpTheRest(t *testing.T) {
 	f := newFixture(t)
 	track := remoteTrack(1, nil)
 	id := f.importTracks(track)[0]
@@ -235,9 +255,15 @@ func TestLocalEditsWin(t *testing.T) {
 	noErr(t, err)
 	equal(t, "unsynced", f.unsynced(), []int64{id})
 	track.Tags.Title, track.Tags.Genre = "Their Title", "Their Genre"
-	equal(t, "changed", f.edit(track), false)
+	equal(t, "changed", f.edit(track), true)
 	equal(t, "name", f.readable(id).Name, "My Title")
+	equal(t, "genre", *f.readable(id).Genre, "Their Genre")
 	equal(t, "still to be pushed", f.unsynced(), []int64{id})
+
+	// Without the edit here, the one in Apple Music is still there.
+	f.exec(`UPDATE songs SET name = 'Song 1' WHERE id = ?`, id)
+	equal(t, "changed", f.edit(track), true)
+	equal(t, "name", f.readable(id).Name, "Their Title")
 }
 
 func TestOwnPushDoesNotEcho(t *testing.T) {
@@ -246,11 +272,14 @@ func TestOwnPushDoesNotEcho(t *testing.T) {
 	id := f.importTracks(track)[0]
 	_, err := f.UpdateSong(f.ctx, models.UpdateSongInput{ID: id, Name: ptr("My Title")})
 	noErr(t, err)
-	noErr(t, f.MarkSongUploaded(f.ctx, id, "i.1"))
+	push, err := f.PrepareICloudPush(f.ctx, testAccount, id)
+	noErr(t, err)
+	push.Edit.Apply(&track.Tags)
+	noErr(t, f.MarkSongUploaded(f.ctx, testAccount, id, track, push))
 	before, err := os.Stat(f.fileOf(id))
 	noErr(t, err)
 
-	track.Tags.Title = "My Title"
+	equal(t, "title", track.Tags.Title, "My Title")
 	equal(t, "changed", f.edit(track), false)
 	after, err := os.Stat(f.fileOf(id))
 	noErr(t, err)
@@ -268,11 +297,14 @@ func TestDeletedInAppleMusic(t *testing.T) {
 	_, err := f.UpdateSong(f.ctx, models.UpdateSongInput{ID: ids[1], Name: ptr("Edited")})
 	noErr(t, err)
 
-	removed, err := f.save(testAccount, models.ICloudChanges{Deleted: []uint32{1, 2}, Revision: 5})
+	noErr(t, f.save(testAccount, models.ICloudChanges{Deleted: []uint32{1, 2}, Revision: 5}))
+	removed, err := f.settle(testAccount)
 	noErr(t, err)
 	equal(t, "removed", removed, 1)
 	equal(t, "songs", f.int(`SELECT COUNT(*) FROM songs`), 2)
 	equal(t, "unpushed edits stay", f.readable(ids[1]).Name, "Edited")
+	equal(t, "but aren't uploaded by themselves", f.unsynced(), []int64{})
+	equal(t, "deleted in Apple Music", f.readable(ids[1]).DeletedInAppleMusic, true)
 	if _, err := os.Stat(filepath.Join(f.staticPath, "removed", filepath.Base(file))); err != nil {
 		t.Errorf("the file wasn't kept: %v", err)
 	}
@@ -291,27 +323,40 @@ func TestSuspiciousListsRemoveNothing(t *testing.T) {
 	}
 	f.importTracks(tracks...)
 
-	_, err := f.save(testAccount, models.ICloudChanges{Full: true, Revision: 9})
-	equal(t, "empty list", err, ErrEmptyLibrary)
-	_, err = f.save(testAccount, models.ICloudChanges{Full: true, Tracks: tracks[:20], Revision: 9})
+	equal(t, "empty list", f.save(testAccount, models.ICloudChanges{Full: true, Revision: 9}), ErrEmptyLibrary)
+	revision := func() uint32 {
+		account, err := f.ICloudAccount(f.ctx, testAccount)
+		noErr(t, err)
+		return account.Revision
+	}
+	equal(t, "revision", revision(), uint32(1))
+
+	noErr(t, f.save(testAccount, models.ICloudChanges{Full: true, Tracks: tracks[:20], Revision: 9}))
+	_, err := f.settle(testAccount)
 	if missing, ok := errors.AsType[*ManyMissingError](err); !ok || missing.Missing != 10 || missing.Linked != 30 {
 		t.Errorf("partial list: %v", err)
 	}
+	equal(t, "revision", revision(), uint32(0)) // to get the whole list again
+	f.saveFull(tracks...)
+
 	many := make([]uint32, 20)
 	for i := range many {
 		many[i] = uint32(i + 1)
 	}
-	_, err = f.save(testAccount, models.ICloudChanges{Deleted: many, Revision: 9})
+	noErr(t, f.save(testAccount, models.ICloudChanges{Deleted: many, Revision: 9}))
+	_, err = f.settle(testAccount)
 	if _, ok := errors.AsType[*ManyMissingError](err); !ok {
 		t.Errorf("many deletions: %v", err)
 	}
 	equal(t, "songs", f.int(`SELECT COUNT(*) FROM songs`), 30)
-	account, err := f.ICloudAccount(f.ctx, testAccount)
-	noErr(t, err)
-	equal(t, "revision", account.Revision, uint32(1))
+	f.saveFull(tracks...)
 
 	// A full list that lacks only a few is how a deletion looks after a long time offline.
-	removed, err := f.save(testAccount, models.ICloudChanges{Full: true, Tracks: tracks[:28], Revision: 9})
+	noErr(t, f.save(testAccount, models.ICloudChanges{Full: true, Tracks: tracks[:28], Revision: 9}))
+	removed, err := f.RemoveICloudDeletions(f.ctx, testAccount)
+	noErr(t, err)
+	equal(t, "removed without a lookup", removed, 0)
+	removed, err = f.settle(testAccount)
 	noErr(t, err)
 	equal(t, "removed", removed, 2)
 }
@@ -332,11 +377,18 @@ func TestDeletedHereStaysDeleted(t *testing.T) {
 
 	// The same goes for a song that was only ever pushed.
 	pushed := f.song(models.CreateSongInput{Name: "Pushed"})
-	noErr(t, f.MarkSongUploaded(f.ctx, pushed, "i.2"))
+	noErr(t, f.MarkSongUploaded(f.ctx, testAccount, pushed, remoteTrack(2, nil), models.ICloudPush{}))
 	noErr(t, f.DeleteSong(f.ctx, pushed))
 	other := remoteTrack(2, nil)
 	f.saveFull(track, other)
-	unsorted, err := f.UnsortedICloudTracks(f.ctx, testAccount)
+	unsorted, err := f.ICloudTracksToLookUp(f.ctx, testAccount)
+	noErr(t, err)
+	equal(t, "unsorted", len(unsorted), 0)
+
+	// And for one that is deleted while it is being uploaded.
+	noErr(t, f.MarkSongUploaded(f.ctx, testAccount, 999, remoteTrack(3, nil), models.ICloudPush{}))
+	f.saveFull(track, other, remoteTrack(3, nil))
+	unsorted, err = f.ICloudTracksToLookUp(f.ctx, testAccount)
 	noErr(t, err)
 	equal(t, "unsorted", len(unsorted), 0)
 }
@@ -345,11 +397,13 @@ func TestAccountsAreSeparate(t *testing.T) {
 	f := newFixture(t)
 	f.importTracks(remoteTrack(1, nil), remoteTrack(2, nil))
 	noErr(t, f.EnableICloudSync(f.ctx, testAccount, true))
-	removed, err := f.save("account-b", models.ICloudChanges{Full: true, Tracks: []models.ICloudTrack{remoteTrack(7, nil)}, Revision: 3})
+	noErr(t, f.save("account-b", models.ICloudChanges{Full: true, Tracks: []models.ICloudTrack{remoteTrack(7, nil)}, Revision: 3}))
+	removed, err := f.settle("account-b")
 	noErr(t, err)
 	equal(t, "removed", removed, 0)
 	// Numbers repeat between accounts.
-	removed, err = f.save("account-b", models.ICloudChanges{Deleted: []uint32{1, 2, 7}, Revision: 4})
+	noErr(t, f.save("account-b", models.ICloudChanges{Deleted: []uint32{1, 2, 7}, Revision: 4}))
+	removed, err = f.settle("account-b")
 	noErr(t, err)
 	equal(t, "removed", removed, 0)
 	equal(t, "songs", f.int(`SELECT COUNT(*) FROM songs`), 2)
@@ -381,11 +435,11 @@ func TestICloudFailuresWaitLonger(t *testing.T) {
 	n, err := f.ICloudFailures(f.ctx, testAccount)
 	noErr(t, err)
 	equal(t, "failures", n, 1)
-	unsorted, err := f.UnsortedICloudTracks(f.ctx, testAccount)
+	unsorted, err := f.ICloudTracksToLookUp(f.ctx, testAccount)
 	noErr(t, err)
 	equal(t, "due", len(unsorted), 0)
 	noErr(t, f.EnableICloudSync(f.ctx, testAccount, true))
-	unsorted, err = f.UnsortedICloudTracks(f.ctx, testAccount)
+	unsorted, err = f.ICloudTracksToLookUp(f.ctx, testAccount)
 	noErr(t, err)
 	equal(t, "due after turning it on", len(unsorted), 1)
 }
@@ -401,4 +455,139 @@ func TestWholeCreditOfAKnownArtist(t *testing.T) {
 		t.Errorf("artists: %+v", song.Artists)
 	}
 	equal(t, "artists", f.int(`SELECT COUNT(*) FROM artists`), 1)
+}
+
+func TestAFullListOnlyRaisesASuspicion(t *testing.T) {
+	f := newFixture(t)
+	tracks := make([]models.ICloudTrack, 10)
+	for i := range tracks {
+		tracks[i] = remoteTrack(i+1, nil)
+	}
+	ids := f.importTracks(tracks...)
+	missing := func() int {
+		todo, err := f.ICloudTracksToLookUp(f.ctx, testAccount)
+		noErr(t, err)
+		return len(todo)
+	}
+
+	// Its number is enough, even without the ID.
+	noErr(t, f.save(testAccount, models.ICloudChanges{Full: true, Tracks: tracks[1:], Unready: []uint32{1}}))
+	equal(t, "to look up", missing(), 0)
+
+	f.saveFull(tracks[1:]...)
+	equal(t, "to look up", missing(), 1)
+	noErr(t, f.SaveICloudLookups(f.ctx, testAccount, map[string]models.ICloudLookup{"i.1": {Err: errors.New("no answer")}}))
+	removed, err := f.RemoveICloudDeletions(f.ctx, testAccount)
+	noErr(t, err)
+	equal(t, "removed after a failed lookup", removed, 0)
+	equal(t, "due again at once", missing(), 0)
+	f.lookUp(testAccount, models.ICloudUnclear, "i.1")
+	equal(t, "after it was found", f.presence("i.1"), "listed")
+
+	f.saveFull(tracks[1:]...)
+	removed, err = f.settle(testAccount)
+	noErr(t, err)
+	equal(t, "removed", removed, 1)
+	equal(t, "song", f.int(`SELECT COUNT(*) FROM songs WHERE id = ?`, ids[0]), 0)
+}
+
+func TestTracksWithoutAnIDAreAskedForAgain(t *testing.T) {
+	f := newFixture(t)
+	due := func(want *uint32) {
+		t.Helper()
+		since, err := f.UnreadyICloudSince(f.ctx, testAccount)
+		noErr(t, err)
+		equal(t, "since", since, want)
+	}
+	waiting := func(want int) {
+		t.Helper()
+		equal(t, "waiting", f.int(`SELECT COUNT(*) FROM icloud_unready`), want)
+	}
+	due(nil)
+	noErr(t, f.save(testAccount, models.ICloudChanges{Since: 5, Revision: 8, Unready: []uint32{1, 2, 3}}))
+	due(nil)
+	delay := f.int(`SELECT MAX(retry_at) - unixepoch() FROM icloud_unready`)
+	if delay < 290 || delay > 300 {
+		t.Errorf("first delay = %d", delay)
+	}
+	f.exec(`UPDATE icloud_unready SET retry_at = 0`)
+	due(ptr(uint32(5)))
+
+	// Other changes say nothing about them. The same question again does.
+	noErr(t, f.save(testAccount, models.ICloudChanges{Since: 8, Revision: 9}))
+	due(ptr(uint32(5)))
+	noErr(t, f.save(testAccount, models.ICloudChanges{Since: 5, Revision: 9, Unready: []uint32{2, 3}, Tracks: []models.ICloudTrack{remoteTrack(1, nil)}}))
+	due(nil)
+	waiting(2)
+	if delay = f.int(`SELECT MAX(retry_at) - unixepoch() FROM icloud_unready`); delay < 590 || delay > 600 {
+		t.Errorf("second delay = %d", delay)
+	}
+	noErr(t, f.save(testAccount, models.ICloudChanges{Since: 9, Revision: 10, Deleted: []uint32{2}}))
+	waiting(1)
+	f.saveFull(remoteTrack(1, nil))
+	waiting(0)
+}
+
+func TestLinkByNameToTheRightSong(t *testing.T) {
+	f := newFixture(t)
+	artists := []int64{f.artist("A"), f.artist("B")}
+	add := func(name string, seconds float64) int64 {
+		return f.song(models.CreateSongInput{Name: name, ArtistIDs: artists, Duration: &seconds})
+	}
+	short, long, other := add("Song", 100), add("Song", 101.5), add("Song", 200)
+	f.markAllSynced()
+	track := func(n, ms int) models.ICloudTrack {
+		track := remoteTrack(n, func(tags *models.ICloudTags) { tags.Title, tags.Artist = "Song", "A & B" })
+		track.DurationMS = ms
+		return track
+	}
+	f.saveFull(track(1, 101_400), track(2, 100_100), track(3, 150_000))
+	f.lookUp(testAccount, models.ICloudUploaded, "i.1", "i.2", "i.3")
+	noErr(t, f.LinkICloudSongsByName(f.ctx, testAccount))
+	equal(t, "closest to 101.4 s", f.songOf("i.1"), long)
+	equal(t, "closest to 100.1 s", f.songOf("i.2"), short)
+	equal(t, "another recording", f.int(`SELECT COUNT(song_id) FROM icloud_tracks WHERE track_id = 'i.3'`), 0)
+	equal(t, "the song of another length", f.readable(other).ICloudID, (*string)(nil))
+
+	// While it isn't clear whether a song's own track is there, one like it has to wait.
+	f.saveFull(track(2, 100_100), track(4, 101_400))
+	f.lookUp(testAccount, models.ICloudUploaded, "i.4")
+	noErr(t, f.LinkICloudSongsByName(f.ctx, testAccount))
+	todo, err := f.NewICloudTracks(f.ctx, testAccount)
+	noErr(t, err)
+	equal(t, "downloads", len(todo), 0)
+	f.lookUp(testAccount, models.ICloudNotFound, "i.1")
+	f.setHere(long, "title", "Renamed") // the song keeps its baseline
+	noErr(t, f.LinkICloudSongsByName(f.ctx, testAccount))
+	equal(t, "the new track", f.songOf("i.4"), long)
+	equal(t, "tracks", f.int(`SELECT COUNT(*) FROM icloud_tracks`), 2)
+	push, err := f.PrepareICloudPush(f.ctx, testAccount, long)
+	noErr(t, err)
+	equal(t, "push", push.ID, "i.4")
+	equal(t, "edit", *push.Edit, models.ICloudEdit{Title: ptr("Renamed")})
+}
+
+func TestUploadSongAgain(t *testing.T) {
+	f := newFixture(t)
+	ids := f.importTracks(remoteTrack(1, nil), remoteTrack(2, nil))
+	f.setHere(ids[0], "title", "Mine")
+	noErr(t, f.UploadSongAgain(f.ctx, ids[1])) // It is still there.
+	equal(t, "iCloud ID", f.readable(ids[1]).ICloudID, ptr("i.2"))
+
+	// Without the sync, only a push can notice.
+	noErr(t, f.MissICloudSong(f.ctx, testAccount, "i.1"))
+	equal(t, "unsynced", f.unsynced(), []int64{})
+	noErr(t, f.RefreshICloudTracks(f.ctx, testAccount, []models.ICloudTrack{remoteTrack(1, nil)}))
+	equal(t, "unsynced after it is back", f.unsynced(), []int64{ids[0]})
+	noErr(t, f.EnableICloudSync(f.ctx, testAccount, true))
+	noErr(t, f.MissICloudSong(f.ctx, testAccount, "i.1"))
+	equal(t, "the sync has to check that", f.presence("i.1"), "unlisted")
+	_, err := f.settle(testAccount)
+	noErr(t, err)
+	equal(t, "unsynced", f.unsynced(), []int64{})
+	noErr(t, f.UploadSongAgain(f.ctx, ids[0]))
+	equal(t, "unsynced after the user asked", f.unsynced(), []int64{ids[0]})
+	push, err := f.PrepareICloudPush(f.ctx, testAccount, ids[0])
+	noErr(t, err)
+	equal(t, "push", push.ID == "" && !push.Known && push.Edit == nil, true)
 }

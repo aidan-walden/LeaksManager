@@ -25,6 +25,7 @@ export function createIpcActions(runtimeErrors: RuntimeErrorNotifier) {
 		deleteAlbum: action('DeleteAlbum'),
 		updateSong: action('UpdateSong'),
 		deleteSong: action('DeleteSong'),
+		uploadSongAgain: action('UploadSongAgain'),
 		getSongsReadable: action('GetSongsReadable'),
 		getSongsCount: action('GetSongsCount'),
 		createProducerWithAliases: action('CreateProducerWithAliases'),

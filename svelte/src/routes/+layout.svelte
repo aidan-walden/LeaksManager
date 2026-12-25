@@ -3,7 +3,7 @@
 	import favicon from '$lib/assets/favicon.svg';
 	import { setAppServicesContext } from '$lib/contexts/app-services';
 	import { RuntimeErrorNotifier } from '$lib/errors/runtime-error';
-	import { ICloudSyncState } from '$lib/features/icloud-sync/icloud-sync-state.svelte';
+	import { ICloudSyncState, isEditing } from '$lib/features/icloud-sync/icloud-sync-state.svelte';
 	import { Events } from '@wailsio/runtime';
 	import { keepWebviewOnApp, type ICloudSyncStatus } from '$lib/ipc';
 	import { createIpcActions } from '$lib/services/ipc-actions.svelte';
@@ -23,7 +23,7 @@
 	const icloudSync = new ICloudSyncState({
 		ipcActions,
 		onLibraryChange: () => invalidateAll(),
-		isEditing: () => document.querySelector('[role=dialog], [role=menu]') !== null,
+		isEditing,
 		onExpired: (message) => toast.error('The iCloud sync stopped', { description: message })
 	});
 

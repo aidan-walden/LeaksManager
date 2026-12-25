@@ -9,6 +9,10 @@ import (
 	"leaks-manager/internal/models"
 )
 
+// deletedInAppleMusic holds for a song whose track the user deleted there. A song's icloud_id
+// is its track in the account that was last in use.
+const deletedInAppleMusic = `COALESCE(songs.icloud_id, '') IN (SELECT track_id FROM icloud_tracks WHERE presence = 'gone')`
+
 // Columns are qualified so they work in joins. Old rows can have NULL timestamps. The casts
 // are there because SQLite lets an INTEGER column hold 3.5 or text, and one such value would
 // otherwise fail the scan and stop the whole library from loading.
@@ -19,7 +23,7 @@ const (
 		CAST(COALESCE(albums.created_at, 0) AS INTEGER), CAST(COALESCE(albums.updated_at, 0) AS INTEGER)`
 	songCols = `songs.id, songs.name, CAST(songs.album_id AS INTEGER), songs.artwork_path, songs.genre, CAST(songs.year AS INTEGER),
 		CAST(songs.track_number AS INTEGER), CAST(songs.duration AS REAL), songs.filepath, songs.apple_music_id, songs.icloud_id,
-		CAST(COALESCE(songs.created_at, 0) AS INTEGER), CAST(COALESCE(songs.updated_at, 0) AS INTEGER)`
+		` + deletedInAppleMusic + `, songs.change_count, CAST(COALESCE(songs.created_at, 0) AS INTEGER), CAST(COALESCE(songs.updated_at, 0) AS INTEGER)`
 	producerCols = `producers.id, producers.name,
 		CAST(COALESCE(producers.created_at, 0) AS INTEGER), CAST(COALESCE(producers.updated_at, 0) AS INTEGER)`
 )
@@ -36,7 +40,7 @@ func albumDest(a *models.Album) []any {
 
 func songDest(s *models.Song) []any {
 	return []any{&s.ID, &s.Name, &s.AlbumID, &s.ArtworkPath, &s.Genre, &s.Year,
-		&s.TrackNumber, &s.Duration, &s.Filepath, &s.AppleMusicID, &s.ICloudID, &s.CreatedAt, &s.UpdatedAt}
+		&s.TrackNumber, &s.Duration, &s.Filepath, &s.AppleMusicID, &s.ICloudID, &s.DeletedInAppleMusic, &s.ChangeCount, &s.CreatedAt, &s.UpdatedAt}
 }
 
 func producerDest(p *models.Producer) []any {

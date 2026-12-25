@@ -22,6 +22,7 @@ func TestCreateSong(t *testing.T) {
 	noErr(t, err)
 
 	got := f.readable(song.ID)
+	song.ChangeCount = got.ChangeCount // The artists and producers come after the song.
 	equal(t, "song", got.Song, song)
 	equal(t, "artist string", got.Artist, "B, A")
 	equal(t, "artists", artistIDsOf(got.Artists), []int64{b, a})

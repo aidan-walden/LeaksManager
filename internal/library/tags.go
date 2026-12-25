@@ -24,11 +24,15 @@ const maxTagWrites = 4
 // EffectiveAlbumName is the album name that a song's tags and its Apple Music track carry.
 // A song with no album becomes its own single when that setting is on.
 func (l *Library) EffectiveAlbumName(ctx context.Context, song models.SongReadable) (string, error) {
+	return effectiveAlbumName(ctx, l.db, song)
+}
+
+func effectiveAlbumName(ctx context.Context, q db.Querier, song models.SongReadable) (string, error) {
 	if song.Album != nil && song.Album.Name != "" {
 		return song.Album.Name, nil
 	}
-	settings, err := l.GetSettings(ctx)
-	if err != nil || !settings.AutomaticallyMakeSingles {
+	settings, err := readSettings(ctx, q)
+	if err != nil || settings == nil || !settings.AutomaticallyMakeSingles {
 		return "", err
 	}
 	return song.Name + " - Single", nil
@@ -36,58 +40,35 @@ func (l *Library) EffectiveAlbumName(ctx context.Context, song models.SongReadab
 
 // SongTags returns the tags a song should carry and the full path of its audio file.
 func (l *Library) SongTags(ctx context.Context, songID int64) (tags metadata.Tags, fullPath string, err error) {
-	song, err := l.GetSongReadable(ctx, songID)
+	values, err := songValuesOf(ctx, l.db, songID)
 	if err != nil {
 		return tags, "", err
 	}
-	if song == nil {
-		return tags, "", fmt.Errorf("song %d not found", songID)
-	}
+	song, album := values.song, deref(values.song.Album)
 	if fullPath, err = storage.StaticFilePath(l.staticPath, song.Filepath); err != nil {
 		return tags, "", err
 	}
-	albumName, err := l.EffectiveAlbumName(ctx, *song)
-	if err != nil {
-		return tags, "", err
-	}
-
-	album := deref(song.Album)
 	tags = metadata.Tags{
-		Title:       song.Name,
-		Artist:      song.Artist,
-		AlbumArtist: song.Artist,
-		Album:       albumName,
-		Genre:       cmp.Or(deref(song.Genre), deref(album.Genre)),
-		Year:        deref(song.Year),
+		Title:       values.Title,
+		Artist:      values.Artist,
+		AlbumArtist: values.AlbumArtist,
+		Album:       values.Album,
+		Genre:       values.Genre,
+		Producers:   values.Composer,
+		Year:        values.Year,
 	}
-	if song.Album != nil {
-		artists, err := getArtistsForAlbum(ctx, l.db, album.ID)
-		if err != nil {
-			return tags, "", err
-		}
-		names := make([]string, len(artists))
-		for i, a := range artists {
-			names[i] = a.Name
-		}
-		tags.AlbumArtist = cmp.Or(strings.Join(names, ", "), song.Artist)
-	}
-	producers := make([]string, len(song.Producers))
-	for i, p := range song.Producers {
-		producers[i] = p.Name
-	}
-	tags.Producers = strings.Join(producers, ", ")
 
 	switch {
 	case album.Name != "":
 		// A total without a number would say nothing useful.
-		if tags.TrackNumber = deref(song.TrackNumber); tags.TrackNumber > 0 {
+		if tags.TrackNumber = values.TrackNumber; tags.TrackNumber > 0 {
 			err := l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM songs WHERE album_id = ?`, album.ID).
 				Scan(&tags.TrackTotal)
 			if err != nil {
 				return tags, "", err
 			}
 		}
-	case albumName != "":
+	case values.Album != "":
 		tags.TrackNumber, tags.TrackTotal = 1, 1
 	}
 
@@ -123,6 +104,9 @@ func (l *Library) writeSongTags(ctx context.Context, songID int64, clearAlbumTag
 
 	tags, fullPath, err := l.SongTags(ctx, songID)
 	if err != nil {
+		return err
+	}
+	if err := l.keepCredits(ctx, songID, &tags); err != nil {
 		return err
 	}
 	tags.ClearAlbumTags = clearAlbumTags

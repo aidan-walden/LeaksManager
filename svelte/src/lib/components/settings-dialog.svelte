@@ -55,10 +55,10 @@
 	const { ipcActions } = getAppServicesContext();
 
 	// Every reload of the library brings a new settings object, which must not discard what the
-	// user is changing. So only follow when a value is different.
+	// user is changing. So only follow when a value is different, or when the dialog opens.
 	const saved = $derived(JSON.stringify(toDraft(settings)));
 	$effect(() => {
-		draft = JSON.parse(saved);
+		if (editingSettings) draft = JSON.parse(saved);
 	});
 
 	async function handleSave() {

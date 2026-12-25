@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +30,8 @@ const (
 	// through the whole library, 100 songs at a time.
 	maxLookups = 25
 	pageSize   = 100
+	// maxFailedLookups in a row end the lookups, because then the problem isn't the songs.
+	maxFailedLookups = 3
 )
 
 var (
@@ -80,72 +84,140 @@ func (r *Remote) Changes(ctx context.Context, since uint32) (models.ICloudChange
 	if err != nil {
 		return models.ICloudChanges{}, remoteError(ctx, err)
 	}
+	changes := ToChanges(delta)
+	changes.Since = since
+	return changes, nil
+}
+
+// ToChanges leaves nothing out: a song that Apple lists without an ID is in Unready.
+func ToChanges(delta cloudlibrary.TrackDelta) models.ICloudChanges {
 	changes := models.ICloudChanges{Revision: delta.Revision, Full: !delta.IsDelta}
 	if delta.IsDelta {
 		changes.Deleted = delta.DeletedIDs
 	}
 	for _, t := range delta.Tracks {
 		if t.UniversalID == "" {
-			continue // still being uploaded; it changes again once it has an ID
+			changes.Unready = append(changes.Unready, t.CloudID)
+		} else {
+			changes.Tracks = append(changes.Tracks, toTrack(t))
 		}
-		changes.Tracks = append(changes.Tracks, models.ICloudTrack{
-			ID: t.UniversalID, CloudID: t.CloudID, DurationMS: int(t.DurationMS),
-			Tags: models.ICloudTags{
-				Title: t.Title, Artist: t.Artist, Album: t.Album, AlbumArtist: t.AlbumArtist, Genre: t.Genre,
-				Composer: t.Composer, Year: int(t.Year), TrackNumber: int(t.TrackNumber),
-			},
-		})
 	}
-	return changes, nil
+	return changes
 }
 
-// Uploaded tells for each song whether the user uploaded it: true if it has no counterpart in
-// the catalog, false if it has one. It leaves out the songs that Apple says neither about,
-// such as one that the catalog lost, or one that was uploaded only just now.
-func (r *Remote) Uploaded(ctx context.Context, ids []string) (map[string]bool, error) {
-	uploaded := map[string]bool{}
-	note := func(id string, isUpload bool, catalogID string) {
-		if isUpload || catalogID != "" {
-			uploaded[id] = isUpload
-		}
+func toTrack(t cloudlibrary.TrackItem) models.ICloudTrack {
+	return models.ICloudTrack{
+		ID: t.UniversalID, CloudID: t.CloudID, DurationMS: int(t.DurationMS),
+		Tags: models.ICloudTags{
+			Title: t.Title, Artist: t.Artist, Album: t.Album, AlbumArtist: t.AlbumArtist, Genre: t.Genre,
+			Composer: t.Composer, Year: int(t.Year), TrackNumber: int(t.TrackNumber),
+		},
 	}
-	if len(ids) <= maxLookups {
-		for _, id := range ids {
-			song, err := r.songs.Song(ctx, id)
-			if ampapi.IsNotFound(err) {
-				continue
-			}
-			if err != nil {
-				return nil, remoteError(ctx, err)
-			}
-			note(id, song.Uploaded, song.CatalogID)
-		}
-		return uploaded, nil
-	}
+}
 
+// Lookup finds out for each song whether it is in the library, and whether the user uploaded
+// it. It reports the answers as they come in, so that a later error doesn't lose them. A song
+// that can't be looked up gets an answer with an error. Lookup itself only fails if report
+// does, or if going on is pointless.
+func (r *Remote) Lookup(ctx context.Context, ids []string, report func(map[string]models.ICloudLookup) error) error {
+	if len(ids) > maxLookups {
+		var err error
+		if ids, err = r.lookupPages(ctx, ids, report); err != nil {
+			return err
+		}
+	}
+	failures := 0
+	for _, id := range ids {
+		song, err := r.songs.Song(ctx, id)
+		answer := models.ICloudLookup{Kind: kindOf(song.Uploaded, song.CatalogID)}
+		switch {
+		case ampapi.IsNotFound(err):
+			answer.Kind = models.ICloudNotFound
+		case err != nil:
+			err = remoteError(ctx, err)
+			if failures++; pointless(ctx, err) || failures >= maxFailedLookups && errors.Is(err, ErrOffline) {
+				return err
+			}
+			answer = models.ICloudLookup{Err: err}
+		}
+		if answer.Err == nil {
+			failures = 0
+		}
+		if err := report(map[string]models.ICloudLookup{id: answer}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lookupPages looks for the songs in the list of the whole library. It returns those that it
+// didn't find, if they are few enough to ask for one by one. A change to the library during
+// the scan can shift a song past it, so for a few that is more certain.
+func (r *Remote) lookupPages(ctx context.Context, ids []string, report func(map[string]models.ICloudLookup) error) (rest []string, err error) {
 	missing := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		missing[id] = true
 	}
+	var failure error // of a page, so the list isn't complete
+	failures, total := 0, 0
 	for offset := 0; len(missing) > 0; {
 		page, err := r.songs.Songs(ctx, offset, pageSize)
 		if err != nil {
-			return nil, remoteError(ctx, err)
+			err = remoteError(ctx, err)
+			if failures++; pointless(ctx, err) || failures >= maxFailedLookups && errors.Is(err, ErrOffline) {
+				return nil, err
+			}
+			failure = err
+			if offset += pageSize; failures >= maxFailedLookups || offset >= total {
+				break
+			}
+			continue
 		}
+		failures, total = 0, max(total, page.Total)
+		found := map[string]models.ICloudLookup{}
 		for _, item := range page.Items {
 			if missing[item.ID] {
 				delete(missing, item.ID)
-				note(item.ID, item.Uploaded, item.CatalogID)
+				found[item.ID] = models.ICloudLookup{Kind: kindOf(item.Uploaded, item.CatalogID)}
 			}
 		}
-		// A change to the library during the scan can shift a song past it. The song is
-		// then left out, and looked up again later.
+		if err := report(found); err != nil {
+			return nil, err
+		}
 		offset += len(page.Items)
 		if !page.HasMore || len(page.Items) == 0 {
+			if page.HasMore || offset < total {
+				failure = errors.New("Apple Music sent an incomplete list")
+			}
 			break
 		}
 	}
-	return uploaded, nil
+	rest = slices.Sorted(maps.Keys(missing))
+	if len(rest) <= maxLookups {
+		return rest, nil
+	}
+	answers := map[string]models.ICloudLookup{}
+	for _, id := range rest {
+		answers[id] = models.ICloudLookup{Kind: models.ICloudNotFound, Err: failure}
+	}
+	return nil, report(answers)
+}
+
+// kindOf says what a song that Apple found is. It is unclear for one that the catalog lost,
+// or one that was uploaded only just now.
+func kindOf(uploaded bool, catalogID string) models.ICloudKind {
+	switch {
+	case uploaded:
+		return models.ICloudUploaded
+	case catalogID != "":
+		return models.ICloudFromCatalog
+	}
+	return models.ICloudUnclear
+}
+
+// pointless reports whether an error has nothing to do with the song that was asked for.
+func pointless(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, ErrExpired)
 }
 
 // Download writes the file that the user uploaded to dst, and returns where its artwork is,

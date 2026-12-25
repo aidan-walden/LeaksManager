@@ -44,7 +44,7 @@ func TestServiceExposesOnlyTheRendererAPI(t *testing.T) {
 		"RefreshCatalogTab", "RemoveCatalogSource", "ResolveCatalogArtists", "SetCatalogMainArtist", "SetICloudSync",
 		"ShowInFileExplorer", "SignInToApple", "SignOutOfApple", "StartCatalogDownloads",
 		"SubmitAppleCode", "SyncSongsToAppleMusic", "UpdateAlbum", "UpdateProducerWithAliases",
-		"UpdateSettings", "UpdateSong", "UploadAlbumArt", "UploadAndExtractMetadata",
+		"UpdateSettings", "UpdateSong", "UploadAlbumArt", "UploadAndExtractMetadata", "UploadSongAgain",
 		"UseAppleSecurityKey", "WriteAlbumMetadata", "WriteProducerMetadata", "WriteSongMetadata",
 	}
 	var got []string

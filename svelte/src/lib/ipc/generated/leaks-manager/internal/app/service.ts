@@ -223,6 +223,13 @@ export function UploadAndExtractMetadata(files: $models.StagedUpload[] | null, a
 }
 
 /**
+ * UploadSongAgain lets the next sync upload a song that the user deleted in Apple Music.
+ */
+export function UploadSongAgain(songID: number): $CancellablePromise<void> {
+    return $Call.ByID(1659065676, songID);
+}
+
+/**
  * UseAppleSecurityKey waits until the user inserts and touches the security key. Pass a PIN
  * only after a result that asks for it. CancelAppleSignIn stops the wait.
  */

@@ -29,6 +29,8 @@ type fakeRemote struct {
 	requests int
 	asset    ampapi.UploadAssetInfo
 	answers  []*http.Response // to requests for files, in order
+	failing  map[any]error    // lookups of an ID, or of the page at an offset
+	hidden   int              // songs that Apple counts but doesn't list
 }
 
 type notFound struct{ error }
@@ -45,12 +47,18 @@ func (f *fakeRemote) ListTracksDelta(context.Context, uint32) (cloudlibrary.Trac
 
 func (f *fakeRemote) Songs(_ context.Context, offset, limit int) (library.Page, error) {
 	f.requests++
+	if err := f.failing[offset]; err != nil {
+		return library.Page{}, err
+	}
 	end := min(offset+limit, len(f.songs))
-	return library.Page{Items: f.songs[offset:end], HasMore: end < len(f.songs)}, nil
+	return library.Page{Items: f.songs[offset:end], Total: len(f.songs) + f.hidden, HasMore: end < len(f.songs)}, nil
 }
 
 func (f *fakeRemote) Song(_ context.Context, id string) (library.Song, error) {
 	f.requests++
+	if err := f.failing[id]; err != nil {
+		return library.Song{}, err
+	}
 	for _, s := range f.songs {
 		if s.ID == id {
 			return library.Song{ID: id, CatalogID: s.CatalogID, Uploaded: s.Uploaded}, nil
@@ -89,10 +97,10 @@ func TestChanges(t *testing.T) {
 		Tracks: []cloudlibrary.TrackItem{
 			{UniversalID: "i.1", CloudID: 1, Title: "T", Artist: "A", Album: "B", AlbumArtist: "C", Genre: "G",
 				Composer: "P", Year: 2020, TrackNumber: 3, DurationMS: 5000},
-			{CloudID: 2, Title: "not uploaded yet"},
+			{CloudID: 2, Title: "without an ID"},
 		}}}
 	got, err := fake.remote().Changes(t.Context(), 5)
-	want := models.ICloudChanges{Revision: 9, Deleted: []uint32{4}, Tracks: []models.ICloudTrack{{ID: "i.1", CloudID: 1,
+	want := models.ICloudChanges{Since: 5, Revision: 9, Deleted: []uint32{4}, Unready: []uint32{2}, Tracks: []models.ICloudTrack{{ID: "i.1", CloudID: 1,
 		DurationMS: 5000, Tags: models.ICloudTags{Title: "T", Artist: "A", Album: "B", AlbumArtist: "C", Genre: "G",
 			Composer: "P", Year: 2020, TrackNumber: 3}}}}
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -104,8 +112,8 @@ func TestChanges(t *testing.T) {
 	}
 }
 
-func TestUploaded(t *testing.T) {
-	fake := &fakeRemote{}
+func TestLookup(t *testing.T) {
+	var songs []library.Item
 	for i := range 250 {
 		item := library.Item{ID: fmt.Sprintf("i.%d", i)}
 		switch i % 3 {
@@ -114,22 +122,59 @@ func TestUploaded(t *testing.T) {
 		case 1:
 			item.CatalogID = "123"
 		}
-		fake.songs = append(fake.songs, item)
+		songs = append(songs, item)
 	}
-	few := map[string]bool{"i.0": true, "i.1": false}
-	got, err := fake.remote().Uploaded(t.Context(), []string{"i.0", "i.1", "i.2", "i.missing"})
-	if err != nil || !reflect.DeepEqual(got, few) || fake.requests != 4 {
-		t.Errorf("a few songs = %v, %v, with %d requests", got, err, fake.requests)
+	ids := func(from, to int) (ids []string) {
+		for i := from; i < to; i++ {
+			ids = append(ids, fmt.Sprintf("i.%d", i))
+		}
+		return ids
 	}
-
-	fake.requests = 0
-	var ids []string
-	for i := range 150 {
-		ids = append(ids, fmt.Sprintf("i.%d", i))
-	}
-	got, err = fake.remote().Uploaded(t.Context(), ids)
-	if err != nil || len(got) != 100 || !got["i.147"] || got["i.148"] || fake.requests != 2 {
-		t.Errorf("many songs = %d, %v, with %d requests", len(got), err, fake.requests)
+	offline := &net.DNSError{}
+	expired := &cloudlibrary.ProtocolError{HTTPStatus: 401}
+	broken := errors.New("broken")
+	type counts map[models.ICloudKind]int
+	for name, test := range map[string]struct {
+		ids      []string
+		failing  map[any]error
+		hidden   int
+		want     counts
+		failed   int // answers with an error
+		requests int
+		err      error
+	}{
+		"a few": {ids: append(ids(0, 3), "i.missing"), requests: 4,
+			want: counts{models.ICloudUploaded: 1, models.ICloudFromCatalog: 1, models.ICloudUnclear: 1, models.ICloudNotFound: 1}},
+		"one of a few fails": {ids: ids(0, 3), failing: map[any]error{"i.0": broken}, failed: 1, requests: 3,
+			want: counts{models.ICloudFromCatalog: 1, models.ICloudUnclear: 1}},
+		"offline":       {ids: ids(0, 9), failing: map[any]error{"i.1": offline, "i.2": offline, "i.3": offline}, failed: 2, requests: 4, want: counts{models.ICloudUploaded: 1}, err: ErrOffline},
+		"expired":       {ids: ids(0, 9), failing: map[any]error{"i.1": expired}, requests: 2, want: counts{models.ICloudUploaded: 1}, err: ErrExpired},
+		"many":          {ids: ids(0, 150), requests: 2, want: counts{models.ICloudUploaded: 50, models.ICloudFromCatalog: 50, models.ICloudUnclear: 50}},
+		"many missing":  {ids: append(ids(0, 30), ids(250, 280)...), requests: 3, want: counts{models.ICloudUploaded: 10, models.ICloudFromCatalog: 10, models.ICloudUnclear: 10, models.ICloudNotFound: 30}},
+		"a few missing": {ids: append(ids(0, 30), "i.missing"), requests: 4, want: counts{models.ICloudUploaded: 10, models.ICloudFromCatalog: 10, models.ICloudUnclear: 10, models.ICloudNotFound: 1}},
+		// A page that fails says nothing about its songs, and doesn't keep the next page's back.
+		"one page fails": {ids: ids(0, 250), failing: map[any]error{100: broken}, requests: 3, failed: 100,
+			want: counts{models.ICloudUploaded: 51, models.ICloudFromCatalog: 49, models.ICloudUnclear: 50}},
+		"incomplete list": {ids: append(ids(0, 30), ids(250, 280)...), hidden: 1, requests: 3, failed: 30,
+			want: counts{models.ICloudUploaded: 10, models.ICloudFromCatalog: 10, models.ICloudUnclear: 10}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeRemote{songs: songs, failing: test.failing, hidden: test.hidden}
+			got, failed := counts{}, 0
+			err := fake.remote().Lookup(t.Context(), test.ids, func(found map[string]models.ICloudLookup) error {
+				for _, answer := range found {
+					if answer.Err != nil {
+						failed++
+					} else {
+						got[answer.Kind]++
+					}
+				}
+				return nil
+			})
+			if !errors.Is(err, test.err) || !reflect.DeepEqual(got, test.want) || failed != test.failed || fake.requests != test.requests {
+				t.Errorf("got %v, %d failed, %v, with %d requests; want %+v", got, failed, err, fake.requests, test)
+			}
+		})
 	}
 }
 

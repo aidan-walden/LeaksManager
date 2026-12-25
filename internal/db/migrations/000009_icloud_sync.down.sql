@@ -1,4 +1,10 @@
+DROP TRIGGER producer_name_update_cascade;
+DROP TRIGGER song_producers_delete_cascade;
+DROP TRIGGER song_producers_insert_cascade;
+DROP TRIGGER song_change_count;
+ALTER TABLE songs DROP COLUMN change_count;
 DROP TRIGGER icloud_remember_deleted_song;
 DROP TABLE icloud_deleted;
+DROP TABLE icloud_unready;
 DROP TABLE icloud_tracks;
 DROP TABLE icloud_accounts;

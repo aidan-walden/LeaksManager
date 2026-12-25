@@ -28,6 +28,19 @@ func TestEditsUnsyncOnlyAffectedSongs(t *testing.T) {
 			f.markAllSynced()
 			noErr(f.t, deleteAlbum(f.ctx, f.db, album))
 		}, true},
+		{"song producer added", func(f fixture, song, _, _ int64) {
+			f.exec(`INSERT INTO song_producers (song_id, producer_id, "order") VALUES (?, ?, 1)`, song, f.producer("New"))
+		}, true},
+		{"song producer removed", func(f fixture, song, _, _ int64) {
+			f.exec(`INSERT INTO song_producers (song_id, producer_id, "order") VALUES (?, ?, 1)`, song, f.producer("New"))
+			f.markAllSynced()
+			f.exec(`DELETE FROM song_producers`)
+		}, true},
+		{"producer rename", func(f fixture, song, _, _ int64) {
+			f.exec(`INSERT INTO song_producers (song_id, producer_id, "order") VALUES (?, ?, 1)`, song, f.producer("New"))
+			f.markAllSynced()
+			f.exec(`UPDATE producers SET name = 'Newer'`)
+		}, true},
 		{"UpdateSong track number", func(f fixture, song, _, album int64) {
 			f.update(models.UpdateSongInput{ID: song, AlbumID: &album, TrackNumber: ptr(2)})
 		}, true},
@@ -63,14 +76,39 @@ func TestMarkSongSynced(t *testing.T) {
 	a, b := f.song(models.CreateSongInput{Name: "A"}), f.song(models.CreateSongInput{Name: "B"})
 	equal(t, "new songs", f.unsynced(), []int64{a, b})
 
-	noErr(t, f.MarkSongSynced(f.ctx, a, "PERSISTENT"))
+	noErr(t, f.MarkSongSynced(f.ctx, a, "PERSISTENT", f.readable(a).ChangeCount))
 	equal(t, "unsynced", f.unsynced(), []int64{b})
 	equal(t, "Apple Music ID", f.readable(a).AppleMusicID, ptr("PERSISTENT"))
 
-	noErr(t, f.MarkSongUploaded(f.ctx, b, "i.b"))
+	noErr(t, f.MarkSongUploaded(f.ctx, "account", b, models.ICloudTrack{ID: "i.b"}, models.ICloudPush{ChangeCount: f.readable(b).ChangeCount}))
 	equal(t, "iCloud ID", f.readable(b).ICloudID, ptr("i.b"))
 	equal(t, "Apple Music ID", f.readable(b).AppleMusicID, (*string)(nil))
 	data, err := f.GetInitialData(f.ctx)
 	noErr(t, err)
 	equal(t, "has unsynced changes", data.HasUnsyncedChanges, false)
+}
+
+func TestAnEditDuringASyncIsNotMarkedAsSynced(t *testing.T) {
+	for name, edit := range map[string]func(f fixture, song, artist, album int64){
+		"title":       func(f fixture, song, _, _ int64) { f.exec(`UPDATE songs SET name = 'New' WHERE id = ?`, song) },
+		"artist name": func(f fixture, _, artist, _ int64) { f.exec(`UPDATE artists SET name = 'New' WHERE id = ?`, artist) },
+		"album genre": func(f fixture, _, _, album int64) { f.exec(`UPDATE albums SET genre = 'New' WHERE id = ?`, album) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			artist := f.artist("A")
+			album := f.album("Album", artist)
+			song := f.song(models.CreateSongInput{Name: "Song", ArtistIDs: []int64{artist}, AlbumID: &album})
+			count := f.readable(song).ChangeCount
+			push, err := f.PrepareICloudPush(f.ctx, testAccount, song)
+			noErr(t, err)
+			edit(f, song, artist, album)
+			noErr(t, f.MarkSongSynced(f.ctx, song, "PERSISTENT", count))
+			equal(t, "to push to the Music app", f.unsynced(), []int64{song})
+			noErr(t, f.MarkSongUploaded(f.ctx, testAccount, song, remoteTrack(1, nil), push))
+			equal(t, "to push to iCloud", f.unsynced(), []int64{song})
+			equal(t, "Apple Music ID", f.readable(song).AppleMusicID, ptr("PERSISTENT"))
+			equal(t, "iCloud ID", f.readable(song).ICloudID, ptr("i.1"))
+		})
+	}
 }

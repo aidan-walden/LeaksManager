@@ -89,9 +89,14 @@ The checkbox in Settings → Apple Music brings the user's uploads from iCloud d
 
 - **It only reads from iCloud.** `icloud.Remote` has no method that changes anything, and must not get one. It only downloads files that the user uploaded, without copy protection. Never use the SDK's key, licence or decryption functions. Never log or show a download link: whoever has it can download the file.
 - `icloud_tracks` has every track of the account and is also the queue, so `SaveICloudChanges` can store Apple's revision before the downloads are done.
-- **An edit in Apple Music is a difference between `tags` (now) and `seen` (at the last update)**, never just a difference to the song, because the app writes some values differently. A song with `synced = 0` keeps its own values.
+- **Both directions merge field by field** (`icloud_merge.go`), against two snapshots of the last moment that both sides agreed: `seen` is what Apple said, and `base` what the song said. An edit in Apple Music is a difference between `tags` (now) and `seen`, and an edit here is one between the song and `base`. Never compare the song with Apple's values, because the app writes some differently, such as credits. An edit here wins, and a snapshot only moves on for fields that are equal again.
+- A push first merges (`PrepareICloudPush`), then sends only the fields that changed here (`Song.Edit`). Without a `base`, nobody knows them, and everything is sent.
+- `songs.change_count` goes up with every change that has to be pushed. Read it before a push and pass it on to mark the song as synced, or an edit made during the push is lost.
+- **`linkICloudTrack` is the only place that makes a song and a track one.** It sets the snapshots, `songs.icloud_id`, and replaces the song's earlier track.
 - `markSynced` comes last in a transaction, or the triggers undo it and the song is pushed again.
-- A list that lacks many songs removes nothing (`tooManyGone`). A removed song's file goes to `removed/`.
+- `presence` says whether Apple still has a track. A full list without it is only a suspicion, which `Lookup` has to confirm. If many are missing, nothing is removed or downloaded (`ManyMissingError`). A removed song's file goes to `removed/`.
+- A song that isn't the sync's own, or has unpushed edits, stays when its track is deleted. The track is then `gone`, and the song isn't pushed until the user asks for that (`UploadSongAgain`).
+- One song that fails must not hold up the others: put it off with `DelayICloudTrack`. `icloud_unready` has the songs that Apple lists without an ID yet.
 - A trigger records songs that the user deletes here in `icloud_deleted`, so they never come back.
 - All state is per account. The two directions never run at once: a push calls `Pause`, which interrupts the sync.
 - Go reports the status with the `icloud-sync` event. The renderer compares revisions, and doesn't refresh while a dialog or menu is open.

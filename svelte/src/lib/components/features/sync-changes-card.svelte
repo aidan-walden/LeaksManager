@@ -8,7 +8,7 @@
 	import { toast } from 'svelte-sonner';
 	import { fly } from 'svelte/transition';
 
-	const { syncState, ipcActions } = getAppServicesContext();
+	const { syncState, icloudSync, ipcActions } = getAppServicesContext();
 
 	async function handleSync() {
 		syncState.startSync();
@@ -27,6 +27,10 @@
 		if (!result) {
 			return;
 		}
+
+		// A sync first takes over edits from Apple Music, and songs that were edited meanwhile are
+		// still unsynced.
+		icloudSync.requestRefresh();
 
 		if (result.failureCount === 0) {
 			syncState.finishSync(true);

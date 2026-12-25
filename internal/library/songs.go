@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"leaks-manager/internal/db"
@@ -158,8 +159,11 @@ func (l *Library) UpdateSong(ctx context.Context, in models.UpdateSongInput) (*m
 			if artistIDs == nil {
 				artistIDs = artistIDsOf(current.Artists)
 			}
-			album, err := resolveOrCreateAlbum(ctx, tx, *in.AlbumName, artistIDs,
-				models.AlbumResolutionOpts{IsSingle: in.IsSingle, InheritArtworkFromSongID: &in.ID})
+			album, err := sameAlbum(ctx, tx, *current, *in.AlbumName, artistIDs, in.IsSingle)
+			if err == nil && album == nil {
+				album, err = resolveOrCreateAlbum(ctx, tx, *in.AlbumName, artistIDs,
+					models.AlbumResolutionOpts{IsSingle: in.IsSingle, InheritArtworkFromSongID: &in.ID})
+			}
 			if err != nil {
 				return err
 			}
@@ -193,6 +197,24 @@ func (l *Library) UpdateSong(ctx context.Context, in models.UpdateSongInput) (*m
 		return nil, err
 	}
 	return updated, nil
+}
+
+// sameAlbum returns the song's album if an edit names it again and leaves the artists alone or
+// still includes the album's. Without this, any edit of a song with a guest would move it to a
+// new album by all of its artists.
+func sameAlbum(ctx context.Context, tx *sql.Tx, song models.SongReadable, name string, artistIDs []int64, isSingle bool) (*models.Album, error) {
+	if song.Album == nil || strings.TrimSpace(name) != song.Album.Name || isSingle != song.Album.IsSingle {
+		return nil, nil
+	}
+	artists, err := getArtistsForAlbum(ctx, tx, song.Album.ID)
+	if err != nil {
+		return nil, err
+	}
+	included := len(artists) > 0 && !slices.ContainsFunc(artists, func(a models.Artist) bool { return !slices.Contains(artistIDs, a.ID) })
+	if !included && !slices.Equal(artistIDs, artistIDsOf(song.Artists)) {
+		return nil, nil
+	}
+	return song.Album, nil
 }
 
 // DeleteSong deletes the song, then its audio file. A file that can't be deleted is not an

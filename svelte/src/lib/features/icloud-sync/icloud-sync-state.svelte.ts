@@ -14,6 +14,10 @@ type ICloudSyncOptions = {
 	onExpired: (message: string) => void;
 };
 
+// Whether a form or menu is open, which a refresh of the views would close.
+export const isEditing = () =>
+	document.querySelector('[role=dialog], [role=alertdialog], [role=menu]') !== null;
+
 // What the sync from the iCloud Music Library is doing. It runs in Go, whatever is on screen.
 export class ICloudSyncState {
 	status = $state.raw<ICloudSyncStatus | null>(null);
@@ -53,8 +57,13 @@ export class ICloudSyncState {
 
 		if (status.libraryChanges > this.libraryChanges) {
 			this.libraryChanges = status.libraryChanges;
-			this.refresh ??= setTimeout(this.refreshLibrary, REFRESH_DELAY);
+			this.requestRefresh();
 		}
+	}
+
+	// Refreshes the views soon, but not while the user is editing.
+	requestRefresh() {
+		this.refresh ??= setTimeout(this.refreshLibrary, REFRESH_DELAY);
 	}
 
 	private refreshLibrary = () => {

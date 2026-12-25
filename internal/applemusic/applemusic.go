@@ -34,14 +34,19 @@ type Library interface {
 	GetSongReadable(ctx context.Context, songID int64) (*models.SongReadable, error)
 	EffectiveAlbumName(ctx context.Context, song models.SongReadable) (string, error)
 	WriteSongTags(ctx context.Context, songID int64) error
-	MarkSongSynced(ctx context.Context, songID int64, appleMusicID string) error
+	MarkSongSynced(ctx context.Context, songID int64, appleMusicID string, changeCount int64) error
 	SongTags(ctx context.Context, songID int64) (tags metadata.Tags, fullPath string, err error)
-	MarkSongUploaded(ctx context.Context, songID int64, iCloudID string) error
+	RefreshICloudTracks(ctx context.Context, account string, tracks []models.ICloudTrack) error
+	PrepareICloudPush(ctx context.Context, account string, songID int64) (models.ICloudPush, error)
+	MarkSongUploaded(ctx context.Context, account string, songID int64, track models.ICloudTrack, push models.ICloudPush) error
+	MissICloudSong(ctx context.Context, account, trackID string) error
 }
 
 // CloudLibrary is what a sync needs from *icloud.Library.
 type CloudLibrary interface {
-	Push(ctx context.Context, song icloud.Song) (id string, added bool, err error)
+	Account() string
+	Tracks() []models.ICloudTrack
+	Push(ctx context.Context, song icloud.Song) (track models.ICloudTrack, added bool, err error)
 }
 
 // Runner runs a command and returns its stdout. Tests replace it.
@@ -85,6 +90,9 @@ func (s *Syncer) sync(ctx context.Context, result *models.SyncResult) error {
 	if settings.AppleMusicMethod == models.UnofficialSDK {
 		cloud, err := s.OpenCloud(ctx)
 		if err != nil {
+			return err
+		}
+		if err := s.Library.RefreshICloudTracks(ctx, cloud.Account(), cloud.Tracks()); err != nil {
 			return err
 		}
 		push = func(ctx context.Context, song *models.SongReadable) (string, bool, error) {
@@ -211,27 +219,39 @@ func (s *Syncer) pushToMusicApp(ctx context.Context, song *models.SongReadable) 
 		}
 		added = true
 	}
-	return id, added, markSynced(ctx, s.Library.MarkSongSynced, song.ID, id)
+	return id, added, markSynced(ctx, func(ctx context.Context) error {
+		return s.Library.MarkSongSynced(ctx, song.ID, id, song.ChangeCount)
+	})
 }
 
 func (s *Syncer) pushToCloud(ctx context.Context, cloud CloudLibrary, song *models.SongReadable) (id string, added bool, err error) {
+	// The change count is read first: a change after that is pushed too, and once more later.
+	push, err := s.Library.PrepareICloudPush(ctx, cloud.Account(), song.ID)
+	if err != nil {
+		return "", false, fmt.Errorf("Failed to load song details: %w", err)
+	}
 	tags, path, err := s.Library.SongTags(ctx, song.ID)
 	if err != nil {
 		return "", false, fmt.Errorf("Failed to load song details: %w", err)
 	}
-	id, added, err = cloud.Push(ctx, icloud.Song{
-		ID: deref(song.ICloudID), InMusicApp: deref(song.AppleMusicID) != "", Path: path, Tags: tags,
+	track, added, err := cloud.Push(ctx, icloud.Song{
+		ID: push.ID, Known: push.Known, Edit: push.Edit, InMusicApp: deref(song.AppleMusicID) != "", Path: path, Tags: tags,
 	})
+	if errors.Is(err, icloud.ErrMissing) {
+		return "", false, errors.Join(err, s.Library.MissICloudSong(ctx, cloud.Account(), push.ID))
+	}
 	if err != nil {
 		return "", false, fmt.Errorf("Failed to upload: %w", err)
 	}
-	return id, added, markSynced(ctx, s.Library.MarkSongUploaded, song.ID, id)
+	return track.ID, added, markSynced(ctx, func(ctx context.Context) error {
+		return s.Library.MarkSongUploaded(ctx, cloud.Account(), song.ID, track, push)
+	})
 }
 
 // markSynced ignores cancellation: Apple Music already has the track, so its ID must be
 // saved even if the sync was just cancelled.
-func markSynced(ctx context.Context, mark func(context.Context, int64, string) error, songID int64, id string) error {
-	if err := mark(context.WithoutCancel(ctx), songID, id); err != nil {
+func markSynced(ctx context.Context, mark func(context.Context) error) error {
+	if err := mark(context.WithoutCancel(ctx)); err != nil {
 		return fmt.Errorf("Failed to mark as synced: %w", err)
 	}
 	return nil

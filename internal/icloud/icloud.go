@@ -16,11 +16,15 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 
 	"leaks-manager/internal/metadata"
+	"leaks-manager/internal/models"
 )
 
 // uploadTimeout ends an upload whose connection hangs. It leaves room for a large lossless
 // file on a slow connection.
 const uploadTimeout = 30 * time.Minute
+
+// ErrMissing means that a song's track isn't in the library any more.
+var ErrMissing = errors.New("Apple Music no longer lists this song, so it wasn't uploaded again")
 
 // Cloud is what a Library needs from *cloudlibrary.Client.
 type Cloud interface {
@@ -31,8 +35,13 @@ type Cloud interface {
 
 // Song is a song to put in the iCloud Music Library.
 type Song struct {
-	// ID is what an earlier Push returned, or "".
+	// ID is the song's track, or "".
 	ID string
+	// Known says that the sync to the app has seen the track in this account. If it is gone
+	// now, the user deleted it, and Push fails with ErrMissing.
+	Known bool
+	// Edit has the only fields to send for an existing track. nil sends all of them.
+	Edit *models.ICloudEdit
 	// InMusicApp says that AppleScript added this song before. Sync Library may have
 	// uploaded it, so look for it by name.
 	InMusicApp bool
@@ -42,31 +51,57 @@ type Song struct {
 
 // Library is the user's iCloud Music Library during one sync.
 type Library struct {
-	cloud  Cloud
-	tracks []cloudlibrary.TrackItem // as of the start of the sync
+	account string
+	cloud   Cloud
+	tracks  []cloudlibrary.TrackItem // as of the start of the sync
 }
 
-func OpenLibrary(ctx context.Context, cloud Cloud) (*Library, error) {
+// OpenLibrary loads the library. account is its Account.Key.
+func OpenLibrary(ctx context.Context, account string, cloud Cloud) (*Library, error) {
 	tracks, _, err := cloud.ListTracks(ctx)
 	if err != nil {
 		return nil, friendly(err)
 	}
-	return &Library{cloud: cloud, tracks: tracks}, nil
+	return &Library{account: account, cloud: cloud, tracks: tracks}, nil
 }
 
-// Push updates the song's track, or uploads the song if it has none. It returns the track's
-// ID. The protocol can't change the artwork of an existing track.
-func (l *Library) Push(ctx context.Context, song Song) (id string, added bool, err error) {
-	if track := l.find(song); track != nil {
-		if _, err := l.cloud.EditTracks(ctx, []cloudlibrary.TrackEdit{edit(track.CloudID, song.Tags)}); err != nil {
-			return "", false, friendly(err)
+// Account is Account.Key for the account that this library belongs to.
+func (l *Library) Account() string { return l.account }
+
+// Tracks returns the tracks that have an ID, as of the start of the sync.
+func (l *Library) Tracks() []models.ICloudTrack {
+	return ToChanges(cloudlibrary.TrackDelta{Tracks: l.tracks}).Tracks
+}
+
+// Push updates the song's track, or uploads the song if it has none. It returns the track as
+// it is now, without an ID if that couldn't be found out. The protocol can't change the
+// artwork of an existing track.
+func (l *Library) Push(ctx context.Context, song Song) (track models.ICloudTrack, added bool, err error) {
+	if found := l.find(song); found != nil {
+		track, edit := toTrack(*found), song.Edit
+		if edit == nil {
+			edit = fullEdit(song.Tags)
 		}
-		return track.UniversalID, false, nil
+		request := trackEdit(track.CloudID, *edit)
+		if !song.Known {
+			request.TrackCount = known(uint16(song.Tags.TrackTotal))
+		}
+		if request == (cloudlibrary.TrackEdit{CloudID: track.CloudID}) {
+			return track, false, nil
+		}
+		if _, err := l.cloud.EditTracks(ctx, []cloudlibrary.TrackEdit{request}); err != nil {
+			return models.ICloudTrack{}, false, friendly(err)
+		}
+		edit.Apply(&track.Tags)
+		return track, false, nil
+	}
+	if song.Known {
+		return models.ICloudTrack{}, false, ErrMissing
 	}
 
 	req, err := newUpload(song)
 	if err != nil {
-		return "", false, err
+		return models.ICloudTrack{}, false, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
@@ -74,26 +109,29 @@ func (l *Library) Push(ctx context.Context, song Song) (id string, added bool, e
 	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok && partial.AudioUploaded {
 		// The song is there and only reading it back failed. Failing here would upload it
 		// again on the next sync.
-		return l.uploadedID(ctx, partial.CloudID), true, nil
+		return l.uploaded(ctx, partial.CloudID), true, nil
 	}
 	if err != nil {
-		return "", false, friendly(err)
+		return models.ICloudTrack{}, false, friendly(err)
 	}
-	return result.UniversalID, true, nil
+	tags := song.Tags
+	return models.ICloudTrack{ID: result.UniversalID, CloudID: result.CloudID, DurationMS: req.Metadata.DurationMS,
+		Tags: models.ICloudTags{Title: tags.Title, Artist: tags.Artist, Album: tags.Album, AlbumArtist: tags.AlbumArtist,
+			Genre: tags.Genre, Composer: tags.Producers, Year: tags.Year, TrackNumber: tags.TrackNumber}}, true, nil
 }
 
-// uploadedID returns "" if it can't find out.
-func (l *Library) uploadedID(ctx context.Context, cloudID uint32) string {
+// uploaded returns a zero track if it can't find out.
+func (l *Library) uploaded(ctx context.Context, cloudID uint32) models.ICloudTrack {
 	tracks, _, err := l.cloud.ListTracks(ctx)
 	if err != nil {
-		return ""
+		return models.ICloudTrack{}
 	}
 	for _, track := range tracks {
 		if track.CloudID == cloudID {
-			return track.UniversalID
+			return toTrack(track)
 		}
 	}
-	return ""
+	return models.ICloudTrack{}
 }
 
 // find returns the song's track, or nil. It looks by name only for songs that this app put
@@ -153,21 +191,42 @@ func newUpload(song Song) (cloudlibrary.UploadRequest, error) {
 	return req, nil
 }
 
-// edit leaves out unknown values, so the track keeps what it has. The album is always sent,
-// so that a song that left an album leaves it in Apple Music too.
-func edit(cloudID uint32, tags metadata.Tags) cloudlibrary.TrackEdit {
-	return cloudlibrary.TrackEdit{
-		CloudID:     cloudID,
+// fullEdit is for a track that nobody knows the last edits of. It leaves out unknown values, so
+// the track keeps what it has. The album is always sent, so that a song that left an album
+// leaves it in Apple Music too.
+func fullEdit(tags metadata.Tags) *models.ICloudEdit {
+	return &models.ICloudEdit{
 		Title:       &tags.Title,
 		Artist:      &tags.Artist,
 		Album:       &tags.Album,
 		AlbumArtist: known(tags.AlbumArtist),
 		Genre:       known(tags.Genre),
 		Composer:    known(tags.Producers),
-		Year:        known(uint16(tags.Year)),
-		TrackNumber: known(uint16(tags.TrackNumber)),
-		TrackCount:  known(uint16(tags.TrackTotal)),
+		Year:        known(tags.Year),
+		TrackNumber: known(tags.TrackNumber),
 	}
+}
+
+// trackEdit sends a zero value as such, which clears the field.
+func trackEdit(cloudID uint32, edit models.ICloudEdit) cloudlibrary.TrackEdit {
+	return cloudlibrary.TrackEdit{
+		CloudID:     cloudID,
+		Title:       edit.Title,
+		Artist:      edit.Artist,
+		Album:       edit.Album,
+		AlbumArtist: edit.AlbumArtist,
+		Genre:       edit.Genre,
+		Composer:    edit.Composer,
+		Year:        short(edit.Year),
+		TrackNumber: short(edit.TrackNumber),
+	}
+}
+
+func short(v *int) *uint16 {
+	if v == nil {
+		return nil
+	}
+	return new(uint16(*v))
 }
 
 func known[T comparable](v T) *T {

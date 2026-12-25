@@ -64,8 +64,11 @@ type Song struct {
 	Filepath     string   `json:"filepath"`
 	AppleMusicID *string  `json:"appleMusicId,omitempty"`
 	ICloudID     *string  `json:"-"`
-	CreatedAt    int64    `json:"createdAt"`
-	UpdatedAt    int64    `json:"updatedAt"`
+	// DeletedInAppleMusic keeps the song from being uploaded again until the user asks for it.
+	DeletedInAppleMusic bool  `json:"deletedInAppleMusic"`
+	ChangeCount         int64 `json:"-"` // goes up with every change that has to be pushed
+	CreatedAt           int64 `json:"createdAt"`
+	UpdatedAt           int64 `json:"updatedAt"`
 }
 
 type SongReadable struct {

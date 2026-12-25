@@ -4,6 +4,9 @@
 	import CreateSongCard from '$lib/components/features/create-song-card.svelte';
 	import { getAppServicesContext } from '$lib/contexts/app-services';
 	import type { SongReadable } from '$lib/ipc';
+	import { runAsyncAction } from '$lib/errors/async-action';
+	import { invalidateAll } from '$app/navigation';
+	import { toast } from 'svelte-sonner';
 
 	let {
 		song,
@@ -22,10 +25,23 @@
 	async function onClickShowInFileExplorer() {
 		await ipcActions.showInFileExplorer(song.filepath);
 	}
+
+	async function onClickUploadAgain() {
+		const uploaded = await runAsyncAction(async () => {
+			await ipcActions.uploadSongAgain(song.id);
+			return true;
+		});
+		if (!uploaded) return;
+		await invalidateAll();
+		toast.success('The next sync uploads this song again');
+	}
 </script>
 
 <EntityActionsMenu onEdit={onClickEdit} onDelete={() => onDelete(song.id)}>
 	<DropdownMenu.Item onclick={onClickShowInFileExplorer}>Show in File Explorer</DropdownMenu.Item>
+	{#if song.deletedInAppleMusic}
+		<DropdownMenu.Item onclick={onClickUploadAgain}>Upload to Apple Music Again</DropdownMenu.Item>
+	{/if}
 </EntityActionsMenu>
 
 {#if editingSong}

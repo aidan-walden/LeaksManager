@@ -42,7 +42,7 @@ type Remote interface {
 	Account() string
 	Revision(ctx context.Context) (uint32, error)
 	Changes(ctx context.Context, since uint32) (models.ICloudChanges, error)
-	Uploaded(ctx context.Context, ids []string) (map[string]bool, error)
+	Lookup(ctx context.Context, ids []string, report func(map[string]models.ICloudLookup) error) error
 	Download(ctx context.Context, id string, dst io.Writer) (artworkURL string, err error)
 	Artwork(ctx context.Context, url string) ([]byte, error)
 }
@@ -339,8 +339,7 @@ func (s *Syncer) run(ctx context.Context) (progress bool, err error) {
 		setState(status, models.ICloudSyncChecking, nil)
 	})
 
-	doubt, err := s.fetchChanges(ctx, remote, account.Revision)
-	if err != nil {
+	if err := s.fetchChanges(ctx, remote, account.Revision); err != nil {
 		return false, err
 	}
 	if err := s.Library.LinkICloudSongs(ctx, key); err != nil {
@@ -349,31 +348,32 @@ func (s *Syncer) run(ctx context.Context) (progress bool, err error) {
 	if err := s.applyEdits(ctx, key); err != nil {
 		return false, err
 	}
-	unsorted, err := s.Library.UnsortedICloudTracks(ctx, key)
+	ids, err := s.Library.ICloudTracksToLookUp(ctx, key)
 	if err != nil {
 		return false, err
 	}
-	if len(unsorted) > 0 {
-		ids := make([]string, len(unsorted))
-		for i, track := range unsorted {
-			ids[i] = track.ID
-		}
-		uploaded, err := remote.Uploaded(ctx, ids)
+	if len(ids) > 0 {
+		err := remote.Lookup(ctx, ids, func(found map[string]models.ICloudLookup) error {
+			return s.Library.SaveICloudLookups(ctx, key, found)
+		})
 		if err != nil {
 			return false, err
 		}
-		if err := s.Library.SortICloudTracks(ctx, key, unsorted, uploaded); err != nil {
-			return false, err
-		}
-		if err := s.Library.LinkICloudSongs(ctx, key); err != nil {
-			return false, err
-		}
+	}
+	// Before the deletions, because a song that was uploaded again is not a deleted one.
+	if err := s.Library.LinkICloudSongsByName(ctx, key); err != nil {
+		return false, err
+	}
+	// If it isn't clear what is in the library, a download could be a song that is here.
+	removed, err := s.Library.RemoveICloudDeletions(ctx, key)
+	if removed > 0 {
+		s.libraryChanged()
+	}
+	if err != nil {
+		return false, err
 	}
 	if progress, err = s.downloadNew(ctx, remote); err != nil {
 		return progress, err
-	}
-	if doubt != nil {
-		return progress, doubt
 	}
 	return progress, s.Library.MarkICloudSynced(ctx, key)
 }
@@ -398,31 +398,31 @@ func (s *Syncer) openRemote(ctx context.Context) (Remote, error) {
 	return remote, nil
 }
 
-// fetchChanges stores what is new in iCloud. If Apple's list looks wrong, the rest of the run
-// can go on, and doubt says what to tell the user.
-func (s *Syncer) fetchChanges(ctx context.Context, remote Remote, since uint32) (doubt, err error) {
+// fetchChanges stores what is new in iCloud.
+func (s *Syncer) fetchChanges(ctx context.Context, remote Remote, since uint32) error {
+	unready, err := s.Library.UnreadyICloudSince(ctx, remote.Account())
+	if err != nil {
+		return err
+	}
 	revision, err := remote.Revision(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if since != 0 && revision == since {
-		return nil, nil
+	if since != 0 && revision == since && unready == nil {
+		return nil
 	}
 	if revision < since {
 		since = 0 // The library started over.
 	}
+	if unready != nil {
+		since = min(since, *unready)
+	}
 	changes, err := remote.Changes(ctx, since)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	removed, err := s.Library.SaveICloudChanges(ctx, remote.Account(), changes)
-	if removed > 0 {
-		s.libraryChanged()
-	}
-	if suspicious, ok := errors.AsType[*library.ManyMissingError](err); ok {
-		return suspicious, nil
-	}
-	return nil, err
+	changes.Since = since
+	return s.Library.SaveICloudChanges(ctx, remote.Account(), changes)
 }
 
 func (s *Syncer) applyEdits(ctx context.Context, account string) error {

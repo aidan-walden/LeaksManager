@@ -63,7 +63,7 @@ The sign-in accepts two-factor codes and, experimentally, the security keys of y
 
 Songs are saved in `uploads/songs/` and artwork in `uploads/artwork/`. The app creates both.
 
-When a song that came from your iCloud Music Library is deleted in Apple Music, it leaves the library here too, but its file is kept in `removed/`. Nothing in the app needs that folder.
+When a song that came from your iCloud Music Library is deleted in Apple Music, it leaves the library here too, but its file is kept in `removed/`. Nothing in the app needs that folder. A song that you added here yourself, or that has edits you haven't synced, stays. It isn't uploaded again unless you choose "Upload to Apple Music Again" in its menu.
 
 ## Metadata Workflow
 

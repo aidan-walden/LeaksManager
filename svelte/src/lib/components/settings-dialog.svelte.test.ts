@@ -100,6 +100,17 @@ it('keeps unsaved settings when songs arrive', async () => {
 	expect(isChecked('import-to-apple-music')).toBe(false);
 });
 
+it('forgets unsaved settings when it is closed', async () => {
+	checkbox('import-to-apple-music').click();
+	await settle();
+	props.editingSettings = false;
+	await settle();
+	expect(checkbox('import-to-apple-music')).toBeNull();
+	props.editingSettings = true;
+	await settle();
+	expect(isChecked('import-to-apple-music')).toBe(false);
+});
+
 it('cannot be turned on without an account', async () => {
 	(services.icloudSync as ICloudSyncState).update({ ...status, signedIn: false, revision: 9 });
 	await settle();

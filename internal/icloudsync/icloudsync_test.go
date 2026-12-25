@@ -113,14 +113,21 @@ func (c *cloud) Changes(_ context.Context, since uint32) (models.ICloudChanges, 
 	return changes, c.err
 }
 
-func (c *cloud) Uploaded(_ context.Context, ids []string) (map[string]bool, error) {
+func (c *cloud) Lookup(_ context.Context, ids []string, report func(map[string]models.ICloudLookup) error) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	uploaded := map[string]bool{}
+	found := map[string]models.ICloudLookup{}
 	for _, id := range ids {
-		uploaded[id] = !c.catalog[id]
+		kind := models.ICloudUploaded
+		if _, listed := c.tracks[id]; !listed {
+			kind = models.ICloudNotFound
+		} else if c.catalog[id] {
+			kind = models.ICloudFromCatalog
+		}
+		found[id] = models.ICloudLookup{Kind: kind}
 	}
-	return uploaded, c.err
+	err := c.err
+	c.mu.Unlock()
+	return errors.Join(report(found), err)
 }
 
 func (c *cloud) Download(ctx context.Context, id string, dst io.Writer) (string, error) {
@@ -447,12 +454,22 @@ func TestMissingSongsAreReportedNotRemoved(t *testing.T) {
 	if status.State != models.ICloudSyncFailed || status.Error == nil || !strings.Contains(*status.Error, "5 of the 8") {
 		t.Errorf("status = %+v", status)
 	}
-	if n := len(e.songs()); n != 9 {
-		t.Errorf("%d songs, want all 8 and the new one", n)
+	if n := len(e.songs()); n != 8 || len(c.downloads) != 8 {
+		t.Errorf("%d songs and %d downloads, want only the first 8", n, len(c.downloads))
 	}
+	tracks := maps.Clone(c.tracks)
 	c.set(func() { clear(c.tracks) })
-	if status := e.check(); status.State != models.ICloudSyncFailed || len(e.songs()) != 9 {
+	if status := e.check(); status.State != models.ICloudSyncFailed || len(e.songs()) != 8 {
 		t.Errorf("empty library: %+v", status)
+	}
+
+	// The next good list settles it.
+	c.set(func() { c.tracks = tracks })
+	for n := 1; n <= 5; n++ {
+		c.put(n, fmt.Sprintf("Song %d", n))
+	}
+	if status := e.check(); status.State != models.ICloudSyncIdle || len(e.songs()) != 9 {
+		t.Errorf("complete list: %+v, songs %v", status, e.songs())
 	}
 }
 

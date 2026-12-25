@@ -4,6 +4,7 @@ CREATE TABLE icloud_accounts (
     account TEXT PRIMARY KEY NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 0,
     -- The library's revision that icloud_tracks is up to date with, or 0.
+    -- 0 asks for the whole library.
     revision INTEGER NOT NULL DEFAULT 0,
     synced_at INTEGER
 );
@@ -18,9 +19,19 @@ CREATE TABLE icloud_tracks (
     uploaded INTEGER,
     -- What Apple says now, as JSON.
     tags TEXT NOT NULL,
-    -- What Apple said when the local song was last brought up to date, or NULL if there never
-    -- was a local song. A remote edit is a difference between the two.
+    -- Both sides at the last moment that they agreed: seen is what Apple said, and base what
+    -- the song said. They are written differently, so one can't stand in for the other. An
+    -- edit in Apple Music is a difference between tags and seen, and an edit here one between
+    -- the song and base. seen is NULL if there never was a local song, and base is NULL if
+    -- nobody knows which of the song's values Apple already has.
     seen TEXT,
+    base TEXT,
+    -- listed:   Apple's library has it
+    -- unlisted: a full list lacks it, which can be a mistake
+    -- notfound: and Apple doesn't find it by its ID either
+    -- deleted:  Apple says that it was deleted
+    -- gone:     deleted, and its song stays here. It is never uploaded again by itself.
+    presence TEXT NOT NULL DEFAULT 'listed',
     duration_ms INTEGER NOT NULL DEFAULT 0,
     song_id INTEGER REFERENCES songs(id) ON DELETE SET NULL,
     -- 1 if the sync created the song, 0 if it was here before.
@@ -32,6 +43,17 @@ CREATE TABLE icloud_tracks (
 );
 CREATE INDEX icloud_tracks_song ON icloud_tracks(song_id);
 CREATE INDEX icloud_tracks_cloud ON icloud_tracks(account, cloud_id);
+
+-- Songs that Apple lists without an ID yet. Nothing says when they get one, so ask again for
+-- the changes since the revision that came before them.
+CREATE TABLE icloud_unready (
+    account TEXT NOT NULL,
+    cloud_id INTEGER NOT NULL,
+    since INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account, cloud_id)
+);
 
 -- Songs that the user deleted here. They stay in iCloud and must not come back. Track IDs
 -- are unique across accounts.
@@ -47,4 +69,39 @@ BEGIN
     INSERT OR IGNORE INTO icloud_deleted (track_id)
     SELECT OLD.icloud_id WHERE OLD.icloud_id IS NOT NULL
     UNION SELECT track_id FROM icloud_tracks WHERE song_id = OLD.id;
+END;
+
+-- Goes up with every change that has to be pushed. A push compares it, so that an edit made
+-- in the meantime isn't marked as synced.
+ALTER TABLE songs ADD COLUMN change_count INTEGER NOT NULL DEFAULT 0;
+
+CREATE TRIGGER song_change_count
+AFTER UPDATE OF synced ON songs
+FOR EACH ROW
+WHEN NEW.synced = 0
+BEGIN
+    UPDATE songs SET change_count = change_count + 1 WHERE id = NEW.id;
+END;
+
+-- Producers are the composer in Apple Music, but the earlier triggers left them out.
+CREATE TRIGGER song_producers_insert_cascade
+AFTER INSERT ON song_producers
+FOR EACH ROW
+BEGIN
+    UPDATE songs SET synced = 0 WHERE id = NEW.song_id;
+END;
+
+CREATE TRIGGER song_producers_delete_cascade
+AFTER DELETE ON song_producers
+FOR EACH ROW
+BEGIN
+    UPDATE songs SET synced = 0 WHERE id = OLD.song_id;
+END;
+
+CREATE TRIGGER producer_name_update_cascade
+AFTER UPDATE OF name ON producers
+FOR EACH ROW
+WHEN OLD.name IS NOT NEW.name
+BEGIN
+    UPDATE songs SET synced = 0 WHERE id IN (SELECT song_id FROM song_producers WHERE producer_id = NEW.id);
 END;
