@@ -1,14 +1,16 @@
 <script lang="ts">
+	import type { Component } from 'svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
-	import { Label } from '$lib/components/ui/label/index.js';
-	import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-	import * as Select from '$lib/components/ui/select/index.js';
-	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
-	import AppleAccount from '$lib/components/features/apple-account.svelte';
+	import * as Tabs from '$lib/components/ui/tabs/index.js';
+	import AppleMusicSettings from '$lib/components/settings/apple-music-settings.svelte';
+	import GeneralSettings from '$lib/components/settings/general-settings.svelte';
+	import type { SettingsDraft, SettingsPanelProps } from '$lib/components/settings/settings-panel';
 	import { getAppServicesContext } from '$lib/contexts/app-services';
 	import { toast } from 'svelte-sonner';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
+	import MusicIcon from '@lucide/svelte/icons/music';
+	import Settings2Icon from '@lucide/svelte/icons/settings-2';
 	import { runAsyncAction } from '$lib/errors/async-action';
 	import type { Settings } from '$lib/ipc';
 	import { invalidateAll } from '$app/navigation';
@@ -23,36 +25,45 @@
 		isMac: boolean;
 	} = $props();
 
-	const appleMusicMethods: Record<Settings['appleMusicMethod'], string> = {
-		sdk: 'Unofficial SDK',
-		applescript: 'AppleScript'
+	type Category = {
+		id: string;
+		label: string;
+		icon: Component;
+		panel: Component<SettingsPanelProps, object, 'draft'>;
 	};
 
+	const categories: Category[] = [
+		{ id: 'general', label: 'General', icon: Settings2Icon, panel: GeneralSettings },
+		{ id: 'apple-music', label: 'Apple Music', icon: MusicIcon, panel: AppleMusicSettings }
+	];
+
+	const toDraft = ({
+		clearTrackNumberOnUpload,
+		automaticallyMakeSingles,
+		importToAppleMusic,
+		appleMusicMethod
+	}: Settings): SettingsDraft => ({
+		clearTrackNumberOnUpload,
+		automaticallyMakeSingles,
+		importToAppleMusic,
+		appleMusicMethod
+	});
+
+	let category = $state(categories[0].id);
 	let isSubmitting = $state(false);
-	let clearTrackNumber = $state(settings.clearTrackNumberOnUpload);
-	let autoMakeSingles = $state(settings.automaticallyMakeSingles);
-	let importToAppleMusic = $state(settings.importToAppleMusic);
-	let appleMusicMethod = $state(settings.appleMusicMethod);
+	let draft = $state(toDraft(settings));
 	const { ipcActions } = getAppServicesContext();
 
 	// sync state when settings prop changes
 	$effect(() => {
-		clearTrackNumber = settings.clearTrackNumberOnUpload;
-		autoMakeSingles = settings.automaticallyMakeSingles;
-		importToAppleMusic = settings.importToAppleMusic;
-		appleMusicMethod = settings.appleMusicMethod;
+		draft = toDraft(settings);
 	});
 
 	async function handleSave() {
 		isSubmitting = true;
 		try {
 			const updatedSettings = await runAsyncAction(() =>
-				ipcActions.updateSettings({
-					clearTrackNumberOnUpload: clearTrackNumber,
-					automaticallyMakeSingles: autoMakeSingles,
-					importToAppleMusic: importToAppleMusic,
-					appleMusicMethod
-				})
+				ipcActions.updateSettings($state.snapshot(draft))
 			);
 			if (!updatedSettings) {
 				return;
@@ -67,78 +78,53 @@
 </script>
 
 <Dialog.Root bind:open={editingSettings}>
-	<Dialog.Content class="sm">
-		<Dialog.Header>
-			<Dialog.Title>Settings</Dialog.Title>
-		</Dialog.Header>
-		<div class="grid gap-4 py-4">
-			<div class="flex items-center gap-4">
-				<Checkbox
-					id="clear-track-num"
-					checked={clearTrackNumber}
-					onCheckedChange={(checked) => (clearTrackNumber = checked === true)}
-				/>
-				<Label for="clear-track-num" class="text-left">
-					Clear track number on newly uploaded songs
-				</Label>
+	<Dialog.Content
+		class="block h-[min(32rem,calc(100dvh-2rem))] overflow-hidden p-0 sm:max-w-[min(48rem,calc(100%-2rem))]"
+	>
+		<Tabs.Root bind:value={category} orientation="vertical" class="h-full flex-row gap-0">
+			<div
+				class="flex w-36 shrink-0 flex-col gap-4 overflow-y-auto border-r bg-sidebar p-3 text-sidebar-foreground sm:w-52"
+			>
+				<Dialog.Title class="px-2 pt-2">Settings</Dialog.Title>
+				<Tabs.List
+					aria-label="Settings categories"
+					class="flex h-auto w-full flex-col items-stretch justify-start gap-1 bg-transparent p-0"
+				>
+					{#each categories as { id, label, icon: Icon } (id)}
+						<Tabs.Trigger
+							value={id}
+							class="h-9 flex-none justify-start gap-2 text-sidebar-foreground/70 hover:text-sidebar-accent-foreground data-[state=active]:bg-sidebar-accent data-[state=active]:text-sidebar-accent-foreground data-[state=active]:shadow-none dark:text-sidebar-foreground/70 dark:hover:text-sidebar-accent-foreground dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-sidebar-accent dark:data-[state=active]:text-sidebar-accent-foreground"
+						>
+							<Icon />
+							{label}
+						</Tabs.Trigger>
+					{/each}
+				</Tabs.List>
 			</div>
-			<div class="flex items-center gap-4">
-				<Checkbox
-					id="auto-make-singles"
-					checked={autoMakeSingles}
-					onCheckedChange={(checked) => (autoMakeSingles = checked === true)}
-				/>
-				<Label for="auto-make-singles" class="text-left">
-					Automatically make songs with no album into singles
-				</Label>
+			<div class="flex min-w-0 flex-1 flex-col">
+				<!-- Tabs.Content hides an inactive panel but keeps it mounted. AppleAccount relies on
+				that: it cancels a half-finished sign-in when it unmounts, which should happen when the
+				dialog closes and not when the category changes. -->
+				{#each categories as { id, label, panel: Panel } (id)}
+					<Tabs.Content
+						value={id}
+						class="flex min-h-0 flex-col focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+					>
+						<h3 class="py-5 pr-12 pl-4 text-lg leading-none font-semibold sm:pl-6">{label}</h3>
+						<div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-1 pb-6 sm:px-6">
+							<Panel bind:draft {isMac} />
+						</div>
+					</Tabs.Content>
+				{/each}
+				<Dialog.Footer class="border-t px-4 py-3 sm:px-6">
+					<Button onclick={handleSave} disabled={isSubmitting}>
+						{#if isSubmitting}
+							<Loader2Icon class="animate-spin" />
+						{/if}
+						Save changes
+					</Button>
+				</Dialog.Footer>
 			</div>
-			<div class="flex items-center gap-2">
-				<Tooltip.Provider>
-					<Tooltip.Root disabled={appleMusicMethod !== 'applescript'}>
-						<Tooltip.Trigger>
-							{#snippet child({ props })}
-								<div class="flex items-center gap-4" {...props}>
-									<Checkbox
-										id="import-to-apple-music"
-										checked={importToAppleMusic}
-										onCheckedChange={(checked) => (importToAppleMusic = checked === true)}
-									/>
-									<Label for="import-to-apple-music" class="text-left">
-										Import songs to Apple Music via
-									</Label>
-								</div>
-							{/snippet}
-						</Tooltip.Trigger>
-						<Tooltip.Content side="top">
-							Requires executing commands automatically in the terminal
-						</Tooltip.Content>
-					</Tooltip.Root>
-				</Tooltip.Provider>
-				<Select.Root type="single" bind:value={appleMusicMethod}>
-					<Select.Trigger size="sm" aria-label="Apple Music import method">
-						{appleMusicMethods[appleMusicMethod]}
-					</Select.Trigger>
-					<Select.Content>
-						<Select.Item value="sdk" label={appleMusicMethods.sdk} />
-						<Select.Item
-							value="applescript"
-							label={appleMusicMethods.applescript}
-							disabled={!isMac}
-						/>
-					</Select.Content>
-				</Select.Root>
-			</div>
-			{#if appleMusicMethod === 'sdk'}
-				<AppleAccount />
-			{/if}
-		</div>
-		<Dialog.Footer>
-			<Button onclick={handleSave} disabled={isSubmitting}>
-				{#if isSubmitting}
-					<Loader2Icon class="animate-spin" />
-				{/if}
-				Save changes
-			</Button>
-		</Dialog.Footer>
+		</Tabs.Root>
 	</Dialog.Content>
 </Dialog.Root>
