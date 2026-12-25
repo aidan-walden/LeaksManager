@@ -7,6 +7,8 @@ require (
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/wailsapp/wails/v3 v3.2.0
 	go.senan.xyz/taglib v0.15.1
+	golang.org/x/net v0.60.0
+	golang.org/x/text v0.43.0
 	modernc.org/sqlite v1.64.0
 )
 

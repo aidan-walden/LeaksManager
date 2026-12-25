@@ -15,6 +15,7 @@ Desktop app for managing music leaks and supporting metadata.
 - Producer alias matching from filenames
 - Artwork handling with album-to-song inheritance
 - Optional Apple Music sync: through the Music app on macOS, or by uploading to your iCloud Music Library on any platform (unofficial, needs a subscription)
+- Catalog: browse the songs that a Google Sheets tracker lists, and download them into your library with the metadata from the sheet
 
 ## Requirements
 

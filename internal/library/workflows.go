@@ -46,15 +46,12 @@ func (l *Library) UploadAndExtractMetadata(ctx context.Context, files []models.F
 		if err != nil {
 			return models.UploadAndExtractResult{}, err
 		}
-		for _, name := range draft.ParsedArtists {
-			artist, err := findArtistByName(ctx, l.db, name)
-			if err != nil {
-				return models.UploadAndExtractResult{}, err
-			}
-			if artist != nil {
-				continue
-			}
-			draft.HasUnmappedArtists = true
+		unmapped, err := l.unmappedArtists(ctx, draft.ParsedArtists)
+		if err != nil {
+			return models.UploadAndExtractResult{}, err
+		}
+		draft.HasUnmappedArtists = len(unmapped) > 0
+		for _, name := range unmapped {
 			// Names that differ only in case stay separate, because each needs its own
 			// entry in the artist mapping.
 			if !slices.Contains(result.UnmappedArtists, name) {
@@ -67,6 +64,21 @@ func (l *Library) UploadAndExtractMetadata(ctx context.Context, files []models.F
 		result.FilesData = append(result.FilesData, draft)
 	}
 	return result, nil
+}
+
+// unmappedArtists returns the names that the library doesn't know.
+func (l *Library) unmappedArtists(ctx context.Context, names []string) ([]string, error) {
+	unmapped := []string{}
+	for _, name := range names {
+		artist, err := findArtistByName(ctx, l.db, name)
+		if err != nil {
+			return nil, err
+		}
+		if artist == nil {
+			unmapped = append(unmapped, name)
+		}
+	}
+	return unmapped, nil
 }
 
 // draftSong reads a saved file's tags. matchAlbum links it to the album named in them.
@@ -117,7 +129,7 @@ func (l *Library) CreateSongsWithMetadata(ctx context.Context, in models.CreateS
 		if !in.UseEmbeddedArtwork {
 			draft.Metadata.Artwork = nil
 		}
-		song, err := l.importSong(ctx, draft, artistIDs)
+		song, err := l.importSong(ctx, draft, artistIDs, nil)
 		if err != nil {
 			slog.ErrorContext(ctx, "import song", "file", draft.OriginalFilename, "err", err)
 			continue
@@ -169,9 +181,9 @@ func (l *Library) resolveArtistMapping(ctx context.Context, in models.CreateSong
 	return ids, err
 }
 
-// importSong creates one song. If it fails, it deletes the song's upload and any artwork
-// saved for it.
-func (l *Library) importSong(ctx context.Context, draft models.SongImportDraft, mapping map[string]int64) (_ models.Song, err error) {
+// importSong creates one song. Without known producers it matches them from the filename. If
+// it fails, it deletes the song's upload and any artwork saved for it.
+func (l *Library) importSong(ctx context.Context, draft models.SongImportDraft, mapping map[string]int64, producers []string) (_ models.Song, err error) {
 	relPath, err := l.unclaimedUpload(ctx, draft.Filepath)
 	if err != nil {
 		return models.Song{}, err
@@ -196,7 +208,12 @@ func (l *Library) importSong(ctx context.Context, draft models.SongImportDraft, 
 	if len(artistIDs) == 0 && album != nil {
 		artistIDs = artistIDsOf(album.Artists)
 	}
-	producerIDs, err := l.matchProducersFromFilename(ctx, draft.OriginalFilename, artistIDs)
+	var producerIDs []int64
+	if len(producers) > 0 {
+		producerIDs, err = l.findOrCreateProducers(ctx, producers)
+	} else {
+		producerIDs, err = l.matchProducersFromFilename(ctx, draft.OriginalFilename, artistIDs)
+	}
 	if err != nil {
 		return models.Song{}, err
 	}

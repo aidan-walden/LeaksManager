@@ -21,6 +21,10 @@
 					{
 						title: 'Producers',
 						url: '/producers'
+					},
+					{
+						title: 'Catalog',
+						url: '/catalog'
 					}
 				]
 			},

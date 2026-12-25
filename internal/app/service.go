@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"leaks-manager/internal/applemusic"
+	"leaks-manager/internal/catalog"
 	"leaks-manager/internal/icloud"
 	"leaks-manager/internal/library"
 	"leaks-manager/internal/models"
@@ -21,6 +22,7 @@ type Service struct {
 	lib        *library.Library
 	syncer     *applemusic.Syncer
 	account    *icloud.Account
+	catalog    *catalog.Catalog
 	staticPath string
 	reveal     func(path string) error
 

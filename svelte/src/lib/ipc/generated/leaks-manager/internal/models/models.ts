@@ -92,6 +92,249 @@ export interface BatchResult {
     "songsFailed": number;
 }
 
+export interface CatalogAlbum {
+    /**
+     * the same in every tab and after every refresh
+     */
+    "key": string;
+    "name": string;
+    "altNames": string[] | null;
+    "artists": string[] | null;
+    "execProducers": string[] | null;
+    "year": number | null;
+    "label": string | null;
+    "description": string | null;
+    "timeline": string | null;
+    "artworkPath": string | null;
+    "songCount": number;
+    "downloadableCount": number;
+    "inLibraryCount": number;
+
+    /**
+     * LocalAlbumID is where the album's songs go, or null if the user hasn't chosen yet.
+     */
+    "localAlbumId": number | null;
+
+    /**
+     * SuggestedAlbumID is the local album with the most similar name, if one is close.
+     */
+    "suggestedAlbumId": number | null;
+}
+
+export interface CatalogDownload {
+    "id": number;
+    "sourceId": number;
+    "gid": string;
+    "songKey": string;
+    "title": string;
+    "status": CatalogDownloadStatus;
+    "received": number;
+
+    /**
+     * 0 when the host doesn't say
+     */
+    "total": number;
+    "error": string | null;
+
+    /**
+     * Note is a caveat about a finished download.
+     */
+    "note": string | null;
+
+    /**
+     * BrowserURL is a page where the user can get a file that the app couldn't.
+     */
+    "browserUrl": string | null;
+    "songId": number | null;
+
+    /**
+     * UnmappedArtists are names from the file's tags that the library doesn't know. The
+     * download waits for ResolveCatalogArtists.
+     */
+    "unmappedArtists": string[] | null;
+}
+
+/**
+ * CatalogDownloadInput names the songs to download: those in SongKeys, or if there are
+ * none, every song that Query matches and that isn't in the library.
+ */
+export interface CatalogDownloadInput {
+    "query": CatalogQuery;
+    "songKeys": string[] | null;
+}
+
+/**
+ * CatalogDownloadStart is the answer to a download request. When albums need a choice,
+ * nothing was started.
+ */
+export interface CatalogDownloadStart {
+    "started": number;
+    "unmappedAlbums": CatalogAlbum[] | null;
+}
+
+export enum CatalogDownloadStatus {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    DownloadQueued = "queued",
+    DownloadRunning = "downloading",
+    DownloadImporting = "importing",
+    DownloadNeedsArtists = "needsArtists",
+    DownloadDone = "done",
+    DownloadFailed = "failed",
+    DownloadCancelled = "cancelled",
+};
+
+export interface CatalogLink {
+    "url": string;
+    "host": string;
+    "downloadable": boolean;
+}
+
+/**
+ * CatalogPreview is what adding a sheet would add.
+ */
+export interface CatalogPreview {
+    "title": string;
+
+    /**
+     * a guess from the title
+     */
+    "mainArtist": string;
+    "tabCount": number;
+    "problem": CatalogProblem | null;
+}
+
+/**
+ * CatalogProblem says why a sheet could not be read. It is data, not an error, so the
+ * catalog can show it next to the copy it still has.
+ */
+export interface CatalogProblem {
+    "kind": CatalogProblemKind;
+    "message": string;
+}
+
+export enum CatalogProblemKind {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    CatalogOffline = "offline",
+    CatalogPrivate = "private",
+    CatalogMissing = "missing",
+
+    /**
+     * the link is not a sheet's link
+     */
+    CatalogInvalid = "invalid",
+    CatalogOther = "other",
+};
+
+/**
+ * CatalogQuery selects songs of one tab. An empty field doesn't filter.
+ */
+export interface CatalogQuery {
+    "sourceId": number;
+    "gid": string;
+    "albumKey"?: string | null;
+    "search": string;
+    "downloadableOnly": boolean;
+    "hideInLibrary": boolean;
+    "type": string;
+    "availability": string;
+    "quality": string;
+}
+
+export interface CatalogSong {
+    "key": string;
+
+    /**
+     * "" when the sheet doesn't know it
+     */
+    "title": string;
+
+    /**
+     * empty when the sheet doesn't know them
+     */
+    "artists": string[] | null;
+    "producers": string[] | null;
+    "engineers": string[] | null;
+    "altTitles": string[] | null;
+
+    /**
+     * such as "⭐" or "Unfinished"
+     */
+    "markers": string[] | null;
+    "albumKey": string;
+    "albumName": string;
+    "section": string;
+    "notes": string;
+    "length": string;
+    "recordedDate": string;
+    "surfacedDate": string;
+    "type": string;
+    "availability": string;
+    "quality": string;
+    "links": CatalogLink[] | null;
+
+    /**
+     * LibrarySongID is the song this one was downloaded as, if it is still in the library.
+     */
+    "librarySongId": number | null;
+}
+
+export interface CatalogSongPage {
+    "songs": CatalogSong[] | null;
+    "total": number;
+
+    /**
+     * DownloadableTotal counts the matches that can be downloaded and aren't in the library.
+     */
+    "downloadableTotal": number;
+}
+
+export interface CatalogSource {
+    "id": number;
+    "title": string;
+
+    /**
+     * empty when unknown
+     */
+    "mainArtist": string;
+    "url": string;
+    "tabs": CatalogTab[] | null;
+}
+
+export interface CatalogSourceResult {
+    "source": CatalogSource | null;
+    "problem": CatalogProblem | null;
+}
+
+export interface CatalogTab {
+    "gid": string;
+    "name": string;
+
+    /**
+     * HasSongs is false for a tab that lists something else. Null until it is fetched.
+     */
+    "hasSongs": boolean | null;
+    "fetchedAt": number | null;
+}
+
+/**
+ * CatalogTabView is a tab without its songs, which come in pages.
+ */
+export interface CatalogTabView {
+    "albums": CatalogAlbum[] | null;
+    "songCount": number;
+    "types": string[] | null;
+    "availabilities": string[] | null;
+    "qualities": string[] | null;
+}
+
 export interface CreateAlbumInput {
     "name": string;
     "artistIds": number[] | null;
