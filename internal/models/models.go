@@ -63,6 +63,7 @@ type Song struct {
 	Duration     *float64 `json:"duration"`
 	Filepath     string   `json:"filepath"`
 	AppleMusicID *string  `json:"appleMusicId,omitempty"`
+	ICloudID     *string  `json:"-"`
 	CreatedAt    int64    `json:"createdAt"`
 	UpdatedAt    int64    `json:"updatedAt"`
 }
@@ -140,6 +141,16 @@ const (
 	// UnofficialSDK uploads to the user's iCloud Music Library from any platform.
 	UnofficialSDK AppleMusicMethod = "sdk"
 )
+
+// AppleAccount is the account that UnofficialSDK uploads to.
+type AppleAccount struct {
+	Username *string `json:"username"` // null when signed out
+}
+
+// AppleSignIn is the state of a sign-in after the password.
+type AppleSignIn struct {
+	LoginID *string `json:"loginId"` // null when done; otherwise Apple wants a code
+}
 
 type Settings struct {
 	ID                       int64            `json:"id"`

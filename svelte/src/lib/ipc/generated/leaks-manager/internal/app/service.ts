@@ -19,6 +19,10 @@ import * as models$0 from "../models/models.js";
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function CancelAppleSignIn(loginID: string): $CancellablePromise<void> {
+    return $Call.ByID(1371119552, loginID);
+}
+
 /**
  * CleanupFiles deletes uploads the user decided not to import and returns how many it deleted.
  */
@@ -57,6 +61,13 @@ export function DeleteSong(songID: number): $CancellablePromise<void> {
     return $Call.ByID(4277210810, songID);
 }
 
+/**
+ * GetAppleAccount reports who is signed in for uploads through the unofficial SDK.
+ */
+export function GetAppleAccount(): $CancellablePromise<models$0.AppleAccount> {
+    return $Call.ByID(4032720707);
+}
+
 export function GetInitialData(): $CancellablePromise<models$0.InitialData> {
     return $Call.ByID(2471412752);
 }
@@ -74,6 +85,21 @@ export function GetSongsReadable(limit: number, offset: number): $CancellablePro
  */
 export function ShowInFileExplorer(relPath: string): $CancellablePromise<void> {
     return $Call.ByID(786974011, relPath);
+}
+
+/**
+ * SignInToApple sends the password to Apple. It is never stored.
+ */
+export function SignInToApple(username: string, password: string): $CancellablePromise<models$0.AppleSignIn> {
+    return $Call.ByID(3573574085, username, password);
+}
+
+export function SignOutOfApple(): $CancellablePromise<void> {
+    return $Call.ByID(3201287266);
+}
+
+export function SubmitAppleCode(loginID: string, code: string): $CancellablePromise<void> {
+    return $Call.ByID(1993683205, loginID, code);
 }
 
 export function SyncSongsToAppleMusic(): $CancellablePromise<models$0.SyncResult> {

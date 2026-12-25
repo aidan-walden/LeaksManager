@@ -38,7 +38,9 @@
 		}
 
 		syncState.finishSync(false, {
-			message: `${result.failureCount} songs failed to sync`,
+			message:
+				result.results.find((song: { errorMessage?: string }) => song.errorMessage)?.errorMessage ??
+				'Some songs failed to sync',
 			failedCount: result.failureCount,
 			totalCount: result.totalSongs,
 			timestamp: result.completedAt

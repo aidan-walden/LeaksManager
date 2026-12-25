@@ -1,4 +1,5 @@
-// Package applemusic syncs songs to the Music app on macOS through osascript.
+// Package applemusic syncs songs to Apple Music: to the Music app on macOS through
+// osascript, or to the iCloud Music Library through package icloud.
 //
 // Song titles, IDs and paths are untrusted, so they are never interpolated into a script:
 // they reach osascript as arguments and are read inside its `on run argv` handler.
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"leaks-manager/internal/icloud"
+	"leaks-manager/internal/metadata"
 	"leaks-manager/internal/models"
 	"leaks-manager/internal/storage"
 )
@@ -32,6 +35,13 @@ type Library interface {
 	EffectiveAlbumName(ctx context.Context, song models.SongReadable) (string, error)
 	WriteSongTags(ctx context.Context, songID int64) error
 	MarkSongSynced(ctx context.Context, songID int64, appleMusicID string) error
+	SongTags(ctx context.Context, songID int64) (tags metadata.Tags, fullPath string, err error)
+	MarkSongUploaded(ctx context.Context, songID int64, iCloudID string) error
+}
+
+// CloudLibrary is what a sync needs from *icloud.Library.
+type CloudLibrary interface {
+	Push(ctx context.Context, song icloud.Song) (id string, added bool, err error)
 }
 
 // Runner runs a command and returns its stdout. Tests replace it.
@@ -42,6 +52,8 @@ type Syncer struct {
 	StaticPath string
 	// ConfirmOpen asks the user whether to open the Music app.
 	ConfirmOpen func(ctx context.Context) (bool, error)
+	// OpenCloud loads the iCloud Music Library for a sync through the unofficial SDK.
+	OpenCloud func(ctx context.Context) (CloudLibrary, error)
 	// Run defaults to running the real command.
 	Run Runner
 	// GOOS defaults to runtime.GOOS.
@@ -69,14 +81,22 @@ func (s *Syncer) sync(ctx context.Context, result *models.SyncResult) error {
 	if !settings.ImportToAppleMusic {
 		return nil
 	}
+	push := s.pushToMusicApp
 	if settings.AppleMusicMethod == models.UnofficialSDK {
-		return errors.New("syncing with the unofficial SDK is not available yet")
-	}
-	if cmp.Or(s.GOOS, runtime.GOOS) != "darwin" {
-		return errors.New("AppleScript sync is only available on macOS")
-	}
-	if err := s.ensureMusicRunning(ctx); err != nil {
-		return err
+		cloud, err := s.OpenCloud(ctx)
+		if err != nil {
+			return err
+		}
+		push = func(ctx context.Context, song *models.SongReadable) (string, bool, error) {
+			return s.pushToCloud(ctx, cloud, song)
+		}
+	} else {
+		if cmp.Or(s.GOOS, runtime.GOOS) != "darwin" {
+			return errors.New("AppleScript sync is only available on macOS")
+		}
+		if err := s.ensureMusicRunning(ctx); err != nil {
+			return err
+		}
 	}
 	ids, err := s.Library.UnsyncedSongIDs(ctx)
 	if err != nil {
@@ -88,7 +108,7 @@ func (s *Syncer) sync(ctx context.Context, result *models.SyncResult) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		item := s.syncSong(ctx, id)
+		item := s.syncSong(ctx, id, push)
 		if err := ctx.Err(); err != nil && item.Status == models.SyncFailed {
 			return err // The song was interrupted; it didn't fail.
 		}
@@ -143,12 +163,14 @@ func (s *Syncer) musicRunning(ctx context.Context) (bool, error) {
 	return err == nil, ctx.Err()
 }
 
-func (s *Syncer) syncSong(ctx context.Context, songID int64) models.SyncItemResult {
+// pushFunc adds a song to Apple Music or updates it, and saves its ID there.
+type pushFunc func(ctx context.Context, song *models.SongReadable) (id string, added bool, err error)
+
+func (s *Syncer) syncSong(ctx context.Context, songID int64, push pushFunc) models.SyncItemResult {
 	item := models.SyncItemResult{SongID: songID, Status: models.SyncFailed}
-	failed := func(step, message string, err error) models.SyncItemResult {
-		slog.ErrorContext(ctx, "Apple Music sync failed",
-			"song_id", songID, "song", item.SongName, "step", step, "error", err)
-		item.ErrorMessage = fmt.Sprintf("%s: %v", message, err)
+	failed := func(err error) models.SyncItemResult {
+		slog.ErrorContext(ctx, "Apple Music sync failed", "song_id", songID, "song", item.SongName, "error", err)
+		item.ErrorMessage = err.Error()
 		return item
 	}
 
@@ -157,37 +179,62 @@ func (s *Syncer) syncSong(ctx context.Context, songID int64) models.SyncItemResu
 		err = errors.New("song not found")
 	}
 	if err != nil {
-		return failed("load_song", "Failed to load song details", err)
+		return failed(fmt.Errorf("Failed to load song details: %w", err))
 	}
 	item.SongName = song.Name
 
 	if err := s.Library.WriteSongTags(ctx, songID); err != nil {
-		return failed("write_metadata", "Failed to write source metadata", err)
+		return failed(fmt.Errorf("Failed to write source metadata: %w", err))
 	}
+	var added bool
+	if item.AppleMusicID, added, err = push(ctx, song); err != nil {
+		return failed(err)
+	}
+	item.Status = models.SyncUpdated
+	if added {
+		item.Status = models.SyncAdded
+	}
+	return item
+}
 
-	trackID, err := s.findExistingTrack(ctx, song)
-	if err != nil {
-		return failed("find_track", "Failed to look up track", err)
+func (s *Syncer) pushToMusicApp(ctx context.Context, song *models.SongReadable) (id string, added bool, err error) {
+	if id, err = s.findExistingTrack(ctx, song); err != nil {
+		return "", false, fmt.Errorf("Failed to look up track: %w", err)
 	}
-	status := models.SyncUpdated
-	if trackID != "" {
-		if err := s.updateTrack(ctx, trackID, song); err != nil {
-			return failed("update_track", "Failed to update track", err)
+	if id != "" {
+		if err := s.updateTrack(ctx, id, song); err != nil {
+			return "", false, fmt.Errorf("Failed to update track: %w", err)
 		}
 	} else {
-		status = models.SyncAdded
-		if trackID, err = s.addTrack(ctx, song); err != nil {
-			return failed("add_track", "Failed to add track", err)
+		if id, err = s.addTrack(ctx, song); err != nil {
+			return "", false, fmt.Errorf("Failed to add track: %w", err)
 		}
+		added = true
 	}
+	return id, added, markSynced(ctx, s.Library.MarkSongSynced, song.ID, id)
+}
 
-	item.AppleMusicID = trackID
-	// Music already has the track, so save its ID even if the sync was just cancelled.
-	if err := s.Library.MarkSongSynced(context.WithoutCancel(ctx), songID, trackID); err != nil {
-		return failed("mark_synced", "Failed to mark as synced", err)
+func (s *Syncer) pushToCloud(ctx context.Context, cloud CloudLibrary, song *models.SongReadable) (id string, added bool, err error) {
+	tags, path, err := s.Library.SongTags(ctx, song.ID)
+	if err != nil {
+		return "", false, fmt.Errorf("Failed to load song details: %w", err)
 	}
-	item.Status = status
-	return item
+	id, added, err = cloud.Push(ctx, icloud.Song{
+		ID: deref(song.ICloudID), InMusicApp: deref(song.AppleMusicID) != "", Path: path, Tags: tags,
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("Failed to upload: %w", err)
+	}
+	return id, added, markSynced(ctx, s.Library.MarkSongUploaded, song.ID, id)
+}
+
+// markSynced ignores cancellation: Apple Music already has the track, so its ID must be
+// saved even if the sync was just cancelled.
+func markSynced(ctx context.Context, mark func(context.Context, int64, string) error, songID int64, id string) error {
+	if err := mark(context.WithoutCancel(ctx), songID, id); err != nil {
+		return fmt.Errorf("Failed to mark as synced: %w", err)
+	}
+	return nil
 }
 
 // findExistingTrack looks for the song's track by its saved persistent ID, then by name and

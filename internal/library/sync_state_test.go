@@ -67,7 +67,9 @@ func TestMarkSongSynced(t *testing.T) {
 	equal(t, "unsynced", f.unsynced(), []int64{b})
 	equal(t, "Apple Music ID", f.readable(a).AppleMusicID, ptr("PERSISTENT"))
 
-	noErr(t, f.MarkSongSynced(f.ctx, b, "OTHER"))
+	noErr(t, f.MarkSongUploaded(f.ctx, b, "i.b"))
+	equal(t, "iCloud ID", f.readable(b).ICloudID, ptr("i.b"))
+	equal(t, "Apple Music ID", f.readable(b).AppleMusicID, (*string)(nil))
 	data, err := f.GetInitialData(f.ctx)
 	noErr(t, err)
 	equal(t, "has unsynced changes", data.HasUnsyncedChanges, false)

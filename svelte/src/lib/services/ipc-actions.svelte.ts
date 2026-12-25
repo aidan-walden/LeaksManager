@@ -39,7 +39,12 @@ export function createIpcActions(runtimeErrors: RuntimeErrorNotifier) {
 		writeProducerMetadata: action('WriteProducerMetadata'),
 		uploadAndExtractMetadata: action('UploadAndExtractMetadata'),
 		createSongsWithMetadata: action('CreateSongsWithMetadata'),
-		syncSongsToAppleMusic: action('SyncSongsToAppleMusic')
+		syncSongsToAppleMusic: action('SyncSongsToAppleMusic'),
+		getAppleAccount: action('GetAppleAccount'),
+		signInToApple: action('SignInToApple'),
+		submitAppleCode: action('SubmitAppleCode'),
+		cancelAppleSignIn: action('CancelAppleSignIn'),
+		signOutOfApple: action('SignOutOfApple')
 	};
 }
 

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"leaks-manager/internal/applemusic"
+	"leaks-manager/internal/icloud"
 	"leaks-manager/internal/library"
 	"leaks-manager/internal/models"
 	"leaks-manager/internal/storage"
@@ -18,6 +20,7 @@ import (
 type Service struct {
 	lib        *library.Library
 	syncer     *applemusic.Syncer
+	account    *icloud.Account
 	staticPath string
 	reveal     func(path string) error
 
@@ -28,9 +31,17 @@ type Service struct {
 }
 
 func newService(lib *library.Library, staticPath string) *Service {
+	account := icloud.NewAccount(filepath.Join(staticPath, "apple-account"))
 	return &Service{
-		lib:        lib,
-		syncer:     &applemusic.Syncer{Library: lib, StaticPath: staticPath},
+		lib: lib,
+		syncer: &applemusic.Syncer{
+			Library:    lib,
+			StaticPath: staticPath,
+			OpenCloud: func(ctx context.Context) (applemusic.CloudLibrary, error) {
+				return account.OpenLibrary(ctx)
+			},
+		},
+		account:    account,
 		staticPath: staticPath,
 	}
 }
@@ -175,6 +186,36 @@ func (s *Service) SyncSongsToAppleMusic(ctx context.Context) (models.SyncResult,
 	}
 	defer s.syncing.Unlock()
 	return s.syncer.Sync(ctx)
+}
+
+// GetAppleAccount reports who is signed in for uploads through the unofficial SDK.
+func (s *Service) GetAppleAccount() (models.AppleAccount, error) {
+	username, err := s.account.Username()
+	if err != nil || username == "" {
+		return models.AppleAccount{}, err
+	}
+	return models.AppleAccount{Username: &username}, nil
+}
+
+// SignInToApple sends the password to Apple. It is never stored.
+func (s *Service) SignInToApple(ctx context.Context, username, password string) (models.AppleSignIn, error) {
+	loginID, err := s.account.SignIn(ctx, username, password)
+	if err != nil || loginID == "" {
+		return models.AppleSignIn{}, err
+	}
+	return models.AppleSignIn{LoginID: &loginID}, nil
+}
+
+func (s *Service) SubmitAppleCode(ctx context.Context, loginID, code string) error {
+	return s.account.SubmitCode(ctx, loginID, code)
+}
+
+func (s *Service) CancelAppleSignIn(loginID string) error {
+	return s.account.CancelSignIn(loginID)
+}
+
+func (s *Service) SignOutOfApple() error {
+	return s.account.SignOut()
 }
 
 func (s *Service) stashArtwork(drafts []models.SongImportDraft) {

@@ -39,7 +39,7 @@ func (f fixture) read(relPath string) models.ExtractedMetadata {
 
 func (f fixture) tags(songID int64) metadata.Tags {
 	f.t.Helper()
-	tags, _, err := f.songTags(f.ctx, songID)
+	tags, _, err := f.SongTags(f.ctx, songID)
 	return must(f.t, tags, err)
 }
 

@@ -10,6 +10,8 @@ export type {
     Album,
     AlbumSummary,
     AliasInput,
+    AppleAccount,
+    AppleSignIn,
     Artist,
     ArtworkData,
     BatchResult,

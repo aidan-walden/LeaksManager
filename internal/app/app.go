@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"log/slog"
 	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -34,7 +35,10 @@ func Run(build fs.FS) error {
 
 	var dropped droppedFiles
 	app := application.New(application.Options{
-		Name:     appName,
+		Name: appName,
+		// Wails logs the arguments of every call at debug level, which would include the
+		// password of an Apple sign-in.
+		LogLevel: slog.LevelInfo,
 		Services: []application.Service{application.NewService(service)},
 		Assets: application.AssetOptions{
 			Handler:    rendererHandler(build),
@@ -42,6 +46,9 @@ func Run(build fs.FS) error {
 		},
 		// Not a defer: on macOS the process can exit without Run returning.
 		OnShutdown: func() {
+			if err := service.account.Close(); err != nil {
+				log.Printf("close Apple account: %v", err)
+			}
 			if err := conn.Close(); err != nil {
 				log.Printf("close database: %v", err)
 			}

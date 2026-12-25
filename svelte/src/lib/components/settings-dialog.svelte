@@ -5,6 +5,7 @@
 	import { Checkbox } from '$lib/components/ui/checkbox/index.js';
 	import * as Select from '$lib/components/ui/select/index.js';
 	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
+	import AppleAccount from '$lib/components/features/apple-account.svelte';
 	import { getAppServicesContext } from '$lib/contexts/app-services';
 	import { toast } from 'svelte-sonner';
 	import Loader2Icon from '@lucide/svelte/icons/loader-2';
@@ -127,6 +128,9 @@
 					</Select.Content>
 				</Select.Root>
 			</div>
+			{#if appleMusicMethod === 'sdk'}
+				<AppleAccount />
+			{/if}
 		</div>
 		<Dialog.Footer>
 			<Button onclick={handleSave} disabled={isSubmitting}>

@@ -14,7 +14,7 @@ Desktop app for managing music leaks and supporting metadata.
 - Metadata writing back to audio files
 - Producer alias matching from filenames
 - Artwork handling with album-to-song inheritance
-- Optional Apple Music sync on macOS
+- Optional Apple Music sync: through the Music app on macOS, or by uploading to your iCloud Music Library on any platform (unofficial, needs a subscription)
 
 ## Requirements
 
@@ -55,6 +55,8 @@ The library is one folder that holds `local.db` and `uploads/`:
 
 Set `LEAKS_MANAGER_DATA_DIR` to use another folder, such as a copy for testing.
 
+If you sign in to upload to Apple Music, the folder also holds `apple-account/`. It isn't encrypted and gives access to your account, so leave it out when you share a library.
+
 Songs are saved in `uploads/songs/` and artwork in `uploads/artwork/`. The app creates both.
 
 ## Metadata Workflow
@@ -74,8 +76,9 @@ Tags can be written to MP3, M4A, FLAC, and OGG files.
 ├── main.go                    # embeds the renderer and starts the app
 ├── internal/
 │   ├── app/                   # window, methods the renderer calls, file routes
-│   ├── applemusic/            # Apple Music sync (macOS)
+│   ├── applemusic/            # Apple Music sync
 │   ├── db/                    # SQLite connection and migrations
+│   ├── icloud/                # Apple sign-in and iCloud Music Library uploads
 │   ├── library/               # CRUD, import workflow, tag write-back, settings
 │   ├── metadata/              # reading and writing audio tags
 │   ├── models/                # types shared with the renderer

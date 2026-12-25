@@ -17,6 +17,13 @@ func (l *Library) MarkSongSynced(ctx context.Context, songID int64, appleMusicID
 	return err
 }
 
+// MarkSongUploaded is MarkSongSynced for a song in the iCloud Music Library.
+func (l *Library) MarkSongUploaded(ctx context.Context, songID int64, iCloudID string) error {
+	_, err := l.db.ExecContext(ctx, `UPDATE songs SET synced = 1, icloud_id = NULLIF(?, ''), updated_at = ? WHERE id = ?`,
+		iCloudID, now(), songID)
+	return err
+}
+
 // hasUnsyncedChanges is always false while Apple Music import is off.
 func (l *Library) hasUnsyncedChanges(ctx context.Context, importToAppleMusic bool) (bool, error) {
 	if !importToAppleMusic {

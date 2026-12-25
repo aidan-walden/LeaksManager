@@ -42,6 +42,9 @@ svelte/vite.config.ts.timestamp-*
 # User uploads (dev mode: svelte/uploads/, production: user data directory)
 svelte/uploads/
 
+# Apple sign-in (dev mode)
+svelte/apple-account/
+
 # IDE
 .cursor
 .claude

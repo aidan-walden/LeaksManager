@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"leaks-manager/internal/icloud"
+	"leaks-manager/internal/metadata"
 	"leaks-manager/internal/models"
 )
 
@@ -27,6 +29,7 @@ type fake struct {
 	argv      map[string][]string // the script's own arguments, by call name
 	scripts   map[string]string
 	marked    map[int64]string
+	uploaded  map[int64]string
 	onCall    func(call string) error
 }
 
@@ -70,6 +73,15 @@ func (f *fake) MarkSongSynced(ctx context.Context, id int64, trackID string) err
 	return nil
 }
 
+func (f *fake) SongTags(context.Context, int64) (metadata.Tags, string, error) {
+	return metadata.Tags{Title: "Song"}, "/static/song.mp3", nil
+}
+
+func (f *fake) MarkSongUploaded(_ context.Context, id int64, iCloudID string) error {
+	f.uploaded[id] = iCloudID
+	return f.call("upload mark")
+}
+
 func (f *fake) run(_ context.Context, name string, args ...string) (string, error) {
 	step := name
 	if name == "osascript" {
@@ -97,12 +109,13 @@ func (f *fake) run(_ context.Context, name string, args ...string) (string, erro
 
 func newFake(songs ...*models.SongReadable) *fake {
 	return &fake{
-		songs:   songs,
-		errs:    map[string]error{},
-		out:     map[string]string{"verify": "false", "add": "NEWID"},
-		argv:    map[string][]string{},
-		scripts: map[string]string{},
-		marked:  map[int64]string{},
+		songs:    songs,
+		errs:     map[string]error{},
+		out:      map[string]string{"verify": "false", "add": "NEWID"},
+		argv:     map[string][]string{},
+		scripts:  map[string]string{},
+		marked:   map[int64]string{},
+		uploaded: map[int64]string{},
 	}
 }
 
@@ -165,12 +178,55 @@ func TestSyncFailsOffMacOS(t *testing.T) {
 	wantEqual(t, "calls", f.calls, nil)
 }
 
-func TestUnofficialSDKNeverRunsAppleScript(t *testing.T) {
+type fakeCloud struct {
+	pushed []icloud.Song
+	err    error
+}
+
+func (c *fakeCloud) Push(_ context.Context, song icloud.Song) (string, bool, error) {
+	c.pushed = append(c.pushed, song)
+	return "i.1", song.ID == "", c.err
+}
+
+func TestUnofficialSDKUploadsWithoutTheMusicApp(t *testing.T) {
+	f := newFake(newSong(1, "MUSICAPP"), newSong(2, ""))
+	f.songs[1].ICloudID = new("i.old")
+	f.method = models.UnofficialSDK
+	var cloud fakeCloud
+	s := f.syncer()
+	s.GOOS = "linux"
+	s.OpenCloud = func(context.Context) (CloudLibrary, error) { return &cloud, nil }
+	result, err := s.Sync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEqual(t, "added", result.AddedCount, 1)
+	wantEqual(t, "updated", result.UpdatedCount, 1)
+	wantEqual(t, "calls", f.calls, []string{"tags", "upload mark", "tags", "upload mark"})
+	wantEqual(t, "uploaded", f.uploaded, map[int64]string{1: "i.1", 2: "i.1"})
+	tags := metadata.Tags{Title: "Song"}
+	wantEqual(t, "pushed", cloud.pushed, []icloud.Song{
+		{InMusicApp: true, Path: "/static/song.mp3", Tags: tags},
+		{ID: "i.old", Path: "/static/song.mp3", Tags: tags},
+	})
+}
+
+func TestUnofficialSDKFailures(t *testing.T) {
+	boom := errors.New("boom")
 	f := newFake(newSong(1, ""))
 	f.method = models.UnofficialSDK
-	_, err := f.syncer().Sync(t.Context())
-	wantError(t, err, "syncing with the unofficial SDK is not available yet")
-	wantEqual(t, "calls", f.calls, nil)
+	s := f.syncer()
+	s.OpenCloud = func(context.Context) (CloudLibrary, error) { return nil, boom }
+	_, err := s.Sync(t.Context())
+	wantError(t, err, "boom")
+
+	s.OpenCloud = func(context.Context) (CloudLibrary, error) { return &fakeCloud{err: boom}, nil }
+	result, err := s.Sync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEqual(t, "message", result.Results[0].ErrorMessage, "Failed to upload: boom")
+	wantEqual(t, "uploaded", len(f.uploaded), 0)
 }
 
 func TestSyncDoesNothingWhenImportIsOff(t *testing.T) {

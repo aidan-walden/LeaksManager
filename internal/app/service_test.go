@@ -31,9 +31,10 @@ func newTestService(t *testing.T) *Service {
 // Every exported method is callable from the page, so adding one should be deliberate.
 func TestServiceExposesOnlyTheRendererAPI(t *testing.T) {
 	want := []string{
-		"CleanupFiles", "CreateAlbum", "CreateArtist", "CreateProducerWithAliases",
+		"CancelAppleSignIn", "CleanupFiles", "CreateAlbum", "CreateArtist", "CreateProducerWithAliases",
 		"CreateSongsWithMetadata", "DeleteAlbum", "DeleteProducer", "DeleteSong",
-		"GetInitialData", "GetSongsCount", "GetSongsReadable", "ShowInFileExplorer",
+		"GetAppleAccount", "GetInitialData", "GetSongsCount", "GetSongsReadable",
+		"ShowInFileExplorer", "SignInToApple", "SignOutOfApple", "SubmitAppleCode",
 		"SyncSongsToAppleMusic", "UpdateAlbum", "UpdateProducerWithAliases",
 		"UpdateSettings", "UpdateSong", "UploadAlbumArt", "UploadAndExtractMetadata",
 		"WriteAlbumMetadata", "WriteProducerMetadata", "WriteSongMetadata",

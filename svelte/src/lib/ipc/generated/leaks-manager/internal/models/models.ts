@@ -31,6 +31,16 @@ export interface AliasInput {
 }
 
 /**
+ * AppleAccount is the account that UnofficialSDK uploads to.
+ */
+export interface AppleAccount {
+    /**
+     * null when signed out
+     */
+    "username": string | null;
+}
+
+/**
  * AppleMusicMethod is how songs get into Apple Music.
  */
 export enum AppleMusicMethod {
@@ -49,6 +59,16 @@ export enum AppleMusicMethod {
      */
     UnofficialSDK = "sdk",
 };
+
+/**
+ * AppleSignIn is the state of a sign-in after the password.
+ */
+export interface AppleSignIn {
+    /**
+     * null when done; otherwise Apple wants a code
+     */
+    "loginId": string | null;
+}
 
 export interface Artist {
     "id": number;

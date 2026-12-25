@@ -34,8 +34,8 @@ func (l *Library) EffectiveAlbumName(ctx context.Context, song models.SongReadab
 	return song.Name + " - Single", nil
 }
 
-// songTags returns the tags a song should carry and the full path of its audio file.
-func (l *Library) songTags(ctx context.Context, songID int64) (tags metadata.Tags, fullPath string, err error) {
+// SongTags returns the tags a song should carry and the full path of its audio file.
+func (l *Library) SongTags(ctx context.Context, songID int64) (tags metadata.Tags, fullPath string, err error) {
 	song, err := l.GetSongReadable(ctx, songID)
 	if err != nil {
 		return tags, "", err
@@ -121,7 +121,7 @@ func (l *Library) writeSongTags(ctx context.Context, songID int64, clearAlbumTag
 	lock.Lock()
 	defer lock.Unlock()
 
-	tags, fullPath, err := l.songTags(ctx, songID)
+	tags, fullPath, err := l.SongTags(ctx, songID)
 	if err != nil {
 		return err
 	}

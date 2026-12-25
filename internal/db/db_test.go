@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	latest = 5
+	latest = 6
 	// The last migration of the releases that didn't record a version.
 	lastUnversioned = 4
 )
