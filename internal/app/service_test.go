@@ -15,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
+
 	"leaks-manager/internal/applemusic"
+	"leaks-manager/internal/catalog"
 	"leaks-manager/internal/icloudsync"
 	"leaks-manager/internal/library"
 	"leaks-manager/internal/models"
@@ -30,7 +33,10 @@ func newTestService(t *testing.T) *Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	return newService(library.New(conn, paths.StaticPath), paths.StaticPath)
+	lib := library.New(conn, paths.StaticPath)
+	service := newService(lib, paths.StaticPath)
+	service.catalog = catalog.New(conn, lib, paths.StaticPath, nil, nil)
+	return service
 }
 
 // Every exported method is callable from the page, so adding one should be deliberate.
@@ -289,5 +295,21 @@ func TestArtworkStaysInGoBetweenImportSteps(t *testing.T) {
 	s.CleanupFiles([]string{cancelled.Filepath})
 	if _, ok := s.artwork.Load(cancelled.Filepath); ok {
 		t.Error("artwork of a cancelled import is still held")
+	}
+}
+
+func TestDeleteSongDeletesItsUpgrade(t *testing.T) {
+	fake := newFakeApple("a")
+	fake.add(cloudlibrary.TrackItem{Title: "Song", Artist: "Artist"})
+	s := newSyncedApp(t, fake)
+	file := filepath.Join(s.staticPath, "uploads", "catalog", "upgrade-1.mp3")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSong(t.Context(), s.song("Song").ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the download is still there: %v", err)
 	}
 }

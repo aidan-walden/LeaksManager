@@ -206,26 +206,16 @@ const (
 )
 
 func openMP4(f *os.File) (decoder, error) {
-	file, err := mp4.DecodeFile(f, mp4.WithDecodeMode(mp4.DecModeLazyMdat))
+	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("the file is a damaged MP4 file: %w", err)
+		return nil, err
 	}
-	if file.Moov == nil || file.IsFragmented() {
-		return nil, ErrUnsupported
+	entry, table, err := soundTrack(f, info.Size())
+	if err != nil {
+		return nil, err
 	}
-	for _, track := range file.Moov.Traks {
-		if track.Mdia == nil || track.Mdia.Minf == nil || track.Mdia.Minf.Stbl == nil || track.Mdia.Minf.Stbl.Stsd == nil {
-			continue
-		}
-		table := track.Mdia.Minf.Stbl
-		for _, entry := range table.Stsd.Children {
-			if sound, ok := entry.(*mp4.AudioSampleEntryBox); ok && table.Stsz != nil {
-				d := &packetDecoder{next: packets(f, table)}
-				return d, d.configure(sound)
-			}
-		}
-	}
-	return nil, errors.New("the file has no audio in it")
+	d := &packetDecoder{next: table.Next}
+	return d, d.configure(entry)
 }
 
 func (d *packetDecoder) configure(entry *mp4.AudioSampleEntryBox) (err error) {
@@ -263,7 +253,11 @@ func (d *packetDecoder) Read(dst []float32) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if err := d.decode(packet); err != nil {
+		err = d.decode(packet)
+		if err == nil && len(d.pending) == 0 {
+			err = errors.New("the file has packets without sound")
+		}
+		if err != nil {
 			// A damaged packet is silence, but a file full of them isn't audio.
 			if d.damaged++; d.damaged > maxDamagedInARow {
 				return 0, err
@@ -298,59 +292,4 @@ func (d *packetDecoder) decode(packet []byte) error {
 	}
 	d.pending = d.pcm[:frames*channels]
 	return nil
-}
-
-// packets reads a track's packets one after another.
-func packets(f io.ReaderAt, table *mp4.StblBox) func() ([]byte, error) {
-	var chunks []mp4.Chunk
-	var left uint32 // packets of the current chunk
-	var offset uint64
-	var buf []byte
-	sample, total := uint32(0), table.Stsz.GetNrSamples()
-	started := false
-	return func() ([]byte, error) {
-		if !started {
-			started = true
-			var err error
-			if total == 0 {
-				return nil, io.EOF
-			}
-			if chunks, err = table.GetContainingChunks(1, total); err != nil {
-				return nil, err
-			}
-		}
-		for left == 0 {
-			if len(chunks) == 0 || sample >= total {
-				return nil, io.EOF
-			}
-			var err error
-			if table.Stco != nil {
-				offset, err = table.Stco.GetOffset(int(chunks[0].ChunkNr))
-			} else {
-				offset, err = table.Co64.GetOffset(int(chunks[0].ChunkNr))
-			}
-			if err != nil {
-				return nil, err
-			}
-			left, chunks = chunks[0].NrSamples, chunks[1:]
-		}
-		if sample >= total {
-			return nil, io.EOF
-		}
-		sample++
-		left--
-		size := table.Stsz.GetSampleSize(int(sample))
-		if size > maxPacketBytes {
-			return nil, errors.New("the file is damaged")
-		}
-		if cap(buf) < int(size) {
-			buf = make([]byte, size)
-		}
-		_, err := f.ReadAt(buf[:size], int64(offset))
-		offset += uint64(size)
-		if errors.Is(err, io.EOF) { // cut off
-			return nil, io.EOF
-		}
-		return buf[:size], err
-	}
 }

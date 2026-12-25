@@ -107,7 +107,9 @@ func (s *Service) UpdateSong(ctx context.Context, input models.UpdateSongInput) 
 }
 
 func (s *Service) DeleteSong(ctx context.Context, songID int64) error {
-	return s.lib.DeleteSong(ctx, songID)
+	err := s.lib.DeleteSong(ctx, songID)
+	s.catalog.CleanUpgrades(context.WithoutCancel(ctx))
+	return err
 }
 
 // UploadSongAgain lets the next sync upload a song that the user deleted in Apple Music.

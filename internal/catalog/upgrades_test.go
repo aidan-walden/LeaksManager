@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,11 +108,26 @@ func TestJudge(t *testing.T) {
 	info := func(kbps, cutoff int) audio.Info {
 		return audio.Info{Codec: "MP3", Kbps: kbps, Channels: 2, Rate: 44100, Cutoff: cutoff}
 	}
-	low, high, fake := info(128, 17000), info(320, 20000), info(320, 17000)
-	same := audio.Comparison{Sameness: audio.Same}
+	low, high, fake := info(128, 16000), info(320, 20000), info(320, 16000)
+	exact := audio.Detail{Weakest: 1, Bass: 1, Treble: [2]float64{0.95, 0.9}}
+	same := audio.Comparison{Sameness: audio.Same, Detail: exact}
+	with := func(change func(*audio.Comparison)) audio.Comparison { c := same; change(&c); return c }
+	passages := func(all ...audio.Passage) audio.Comparison {
+		return with(func(c *audio.Comparison) { c.Passages = all })
+	}
+	stereo := func(s audio.Stereo) audio.Comparison {
+		return with(func(c *audio.Comparison) { c.Detail.Stereo = s })
+	}
+	cutStart := with(func(c *audio.Comparison) { c.MissingStart, c.CutStart = 12, true })
+	onTop := audio.Passage{At: 42, Length: 3, InYours: true}
+	later := onTop
+	later.At = 80
+
 	certain := candidate{match: match{certain: true}}
 	tagged := certain
 	tagged.untagged = true
+	listed := certain
+	listed.entry.song.Length = "3:00"
 	for _, test := range []struct {
 		name          string
 		c             candidate
@@ -122,15 +138,34 @@ func TestJudge(t *testing.T) {
 		says          string
 	}{
 		{"lower bitrate", certain, low, high, "a.mp3", same, models.UpgradeConfirmed, "128 → 320 kbps"},
-		{"fake 320", certain, low, fake, "a.mp3", same, "", "made from a worse file"},
-		{"cut", certain, high, high, "a.mp3", audio.Comparison{Sameness: audio.Same, MissingStart: 12, MissingEnd: 3}, models.UpgradeConfirmed, "missing the first 12 seconds"},
-		{"higher bitrate but shorter", certain, low, high, "a.mp3", audio.Comparison{Sameness: audio.Same, ExtraEnd: 9}, models.UpgradeTradeOff, "The new file is missing the last 9 seconds"},
-		{"longer but worse", certain, high, low, "a.mp3", audio.Comparison{Sameness: audio.Same, MissingEnd: 9}, models.UpgradeTradeOff, "Duller sound"},
-		{"higher bitrate but tagged", certain, low, high, "a.mp3", audio.Comparison{Sameness: audio.Same, Passages: []audio.Passage{{At: 42, Length: 3, InTheirs: true}}}, models.UpgradeTradeOff, "may contain a tag at 0:42"},
-		{"yours has a tag, says the sheet", tagged, high, high, "a.mp3", audio.Comparison{Sameness: audio.Same, Passages: []audio.Passage{{At: 42, Length: 3, InYours: true}}}, models.UpgradeConfirmed, "The sheet lists yours as tagged"},
+		{"dull 320", certain, low, fake, "a.mp3", same, models.UpgradeUncertain, "The treble of the new file ends at 16 kHz, so the higher bitrate may not be heard"},
+		{"a copy", certain, low, fake, "a.mp3", with(func(c *audio.Comparison) { c.Detail.Treble = [2]float64{1, 1} }), "", "sounds exactly like yours"},
+		{"a small gap", certain, info(256, 18000), high, "a.mp3", same, models.UpgradeUncertain, "doesn't show whether it is better"},
+		{"more treble at a lower bitrate", certain, info(320, 16000), info(128, 20000), "a.mp3", same, models.UpgradeTradeOff, "Lower bitrate"},
+		{"more treble at the same bitrate", certain, fake, high, "a.mp3", same, models.UpgradeUncertain, "may not mean a better file"},
+		{"mono", certain, low, high, "a.mp3", stereo(audio.StereoLost), models.UpgradeTradeOff, "isn't in stereo"},
+		{"stereo", certain, low, high, "a.mp3", stereo(audio.StereoGained), models.UpgradeUncertain, "can also be added afterwards"},
+		{"other sides", certain, low, high, "a.mp3", stereo(audio.StereoOther), models.UpgradeUncertain, "left and right sides sound different"},
+		{"louder drums", certain, low, high, "a.mp3", with(func(c *audio.Comparison) { c.Detail.TrebleBalance = 3 }), models.UpgradeUncertain, "another mix"},
+
+		{"cut, as the sheet says", listed, high, high, "a.mp3", cutStart, models.UpgradeConfirmed, "Yours is missing the first 12 seconds"},
+		{"cut, without a length in the sheet", certain, high, high, "a.mp3", cutStart, models.UpgradeUncertain, "may not belong to the song"},
+		{"an intro", listed, high, high, "a.mp3", with(func(c *audio.Comparison) { c.MissingStart = 12 }), models.UpgradeUncertain, "The new file has 12 seconds more at the start"},
+		{"cut, and a new outro", listed, high, high, "a.mp3", with(func(c *audio.Comparison) { c.MissingStart, c.CutStart, c.MissingEnd = 12, true, 5 }), models.UpgradeUncertain, "What is new at the end may not belong"},
+		{"higher bitrate but shorter", certain, low, high, "a.mp3", with(func(c *audio.Comparison) { c.ExtraEnd = 9 }), models.UpgradeTradeOff, "The new file is missing the last 9 seconds"},
+		{"longer but worse", certain, high, low, "a.mp3", with(func(c *audio.Comparison) { c.MissingEnd = 9 }), models.UpgradeTradeOff, "Duller sound"},
+
+		{"higher bitrate but tagged", certain, low, high, "a.mp3", passages(audio.Passage{At: 42, Length: 3, InTheirs: true}), models.UpgradeTradeOff, "may contain a tag at 0:42"},
+		{"yours has a tag, says the sheet", tagged, high, high, "a.mp3", passages(onTop), models.UpgradeConfirmed, "Without the tag that the sheet lists for yours: it is at 0:42"},
+		{"two tags", tagged, high, high, "a.mp3", passages(onTop, later), models.UpgradeConfirmed, "0:42 and 1:20"},
+		{"three tags", tagged, high, high, "a.mp3", passages(onTop, later, onTop), models.UpgradeUncertain, "Yours may contain a tag at 0:42"},
+		{"a tag, and a censored word", tagged, high, high, "a.mp3", passages(onTop, audio.Passage{At: 80, Length: 0.4, GapInTheirs: true}), models.UpgradeTradeOff, "Something is missing in the new file at 1:20"},
+		{"a tag, and another word", tagged, high, high, "a.mp3", passages(onTop, audio.Passage{At: 80, Length: 1}), models.UpgradeUncertain, "They sound different at 1:20"},
 		{"no tag to hear", tagged, high, high, "a.mp3", same, models.UpgradeUncertain, "The sheet lists yours as tagged"},
-		{"yours may have a tag", certain, high, high, "a.mp3", audio.Comparison{Sameness: audio.Same, Passages: []audio.Passage{{At: 42, Length: 3, InYours: true}}}, models.UpgradeUncertain, "may contain a tag at 0:42"},
-		{"only different", certain, high, high, "a.mp3", audio.Comparison{Sameness: audio.Same, Passages: []audio.Passage{{At: 42, Length: 3}}}, "", "isn't better"},
+		{"yours may have a tag", certain, high, high, "a.mp3", passages(onTop), models.UpgradeUncertain, "The new file may be without a tag"},
+		{"a word is missing in yours", certain, low, high, "a.mp3", passages(audio.Passage{At: 42, Length: 0.4, GapInYours: true}), models.UpgradeUncertain, "is missing in yours at 0:42"},
+		{"only different", certain, high, high, "a.mp3", passages(audio.Passage{At: 42, Length: 3}), "", "isn't better"},
+
 		{"another mix", certain, low, high, "a.mp3", audio.Comparison{Sameness: audio.Unsure}, models.UpgradeUncertain, "another mix"},
 		{"another song", certain, low, high, "a.mp3", audio.Comparison{}, "", "another recording"},
 		{"a sheet without artists", candidate{match: match{unnamed: true}}, low, high, "a.mp3", same, models.UpgradeConfirmed, "128 → 320 kbps"},
@@ -138,8 +173,7 @@ func TestJudge(t *testing.T) {
 		{"an ambiguous match", candidate{}, low, high, "a.mp3", same, models.UpgradeUncertain, "make clear"},
 		{"no tags in the format", certain, low, audio.Info{Codec: "WAV", Lossless: true, Channels: 2, Rate: 44100, Cutoff: 21500}, "a.wav", same, models.UpgradeTradeOff, "can't carry"},
 	} {
-		v := judge(test.c, &audioFile{info: test.yours, track: &audio.Track{}}, &audioFile{path: test.file, info: test.theirs, track: &audio.Track{}}, test.compared)
-
+		v := judge(test.c, &audioFile{info: test.yours, track: &audio.Track{}, secs: 168}, &audioFile{path: test.file, info: test.theirs, track: &audio.Track{}, secs: 180}, test.compared)
 		text := strings.Join(slices.Concat(v.reasons, v.drawbacks, v.notes, []string{v.rejection}), "; ")
 		if v.certainty != test.want || !strings.Contains(text, test.says) {
 			t.Errorf("%s: %q: %s", test.name, v.certainty, text)
@@ -222,6 +256,41 @@ func (e *env) offers() models.UpgradeList {
 	return must(e.t, list, err)
 }
 
+// checkAgain runs a check and returns the addresses that it asked for.
+func (e *env) checkAgain() []string {
+	e.t.Helper()
+	e.web.mu.Lock()
+	e.web.requests = nil
+	e.web.mu.Unlock()
+	e.check()
+	e.web.mu.Lock()
+	defer e.web.mu.Unlock()
+	return slices.Clone(e.web.requests)
+}
+
+func (e *env) offerFor(songID int64) models.Upgrade {
+	e.t.Helper()
+	list := e.offers().Upgrades
+	i := slices.IndexFunc(list, func(u models.Upgrade) bool { return u.SongID == songID })
+	if i < 0 {
+		e.t.Fatalf("no offer for song %d: %+v", songID, list)
+	}
+	return list[i]
+}
+
+// status makes the host of a link answer with an error.
+func (e *env) status(n, status int) {
+	e.web.set(strings.Replace(link(n), "https://pillows.su/f/", "https://api.pillows.su/api/download/", 1), reply{status: status})
+}
+
+// choose is what the renderer sends for offers that the user saw.
+func choose(offers ...models.Upgrade) (choices []models.UpgradeChoice) {
+	for _, o := range offers {
+		choices = append(choices, models.UpgradeChoice{ID: o.ID, Revision: o.Revision})
+	}
+	return choices
+}
+
 func (e *env) upgradeFiles() []string {
 	files, _ := filepath.Glob(filepath.Join(e.Catalog.dir(), "*"))
 	return files
@@ -261,7 +330,8 @@ func TestUpgradeCheck(t *testing.T) {
 	if a.SongID != better || a.Certainty != models.UpgradeConfirmed || len(a.Reasons) != 1 || !strings.Contains(a.Reasons[0], "kbps") || a.Artist != "Star" {
 		t.Errorf("%+v", a)
 	}
-	if b.SongID != cut || b.Certainty != models.UpgradeConfirmed || len(b.Reasons) != 2 || !strings.Contains(b.Reasons[1], "missing the first second") || b.Offset < 1.3 || b.Offset > 1.7 {
+	// Yours is about as long as the sheet says, so nothing shows that it lacks something.
+	if b.SongID != cut || b.Certainty != models.UpgradeUncertain || len(b.Reasons) != 2 || !strings.Contains(b.Reasons[1], "2 seconds more at the start") || b.Offset < 1.3 || b.Offset > 1.7 {
 		t.Errorf("%+v", b)
 	}
 	if c.SongID != page || c.Certainty != models.UpgradeInBrowser || c.Theirs.Path != nil {
@@ -271,14 +341,14 @@ func TestUpgradeCheck(t *testing.T) {
 		t.Errorf("left behind: %v", files)
 	}
 
-	// Another check only tries what failed.
-	e.web.mu.Lock()
-	e.web.requests = nil
-	e.web.mu.Unlock()
-	if again := e.check(); len(again.Upgrades) != 3 {
-		t.Errorf("%+v", again.Upgrades)
+	// Another check leaves the broken file alone for some days.
+	if requests := e.checkAgain(); len(requests) != 0 || len(e.offers().Upgrades) != 3 {
+		t.Errorf("%v, %+v", requests, e.offers().Upgrades)
 	}
-	if requests := e.web.requests; len(requests) != 1 || !strings.HasSuffix(requests[0], strings.TrimPrefix(link(7), "https://pillows.su/f/")) {
+	if _, err := e.db.Exec(`UPDATE song_upgrades SET checked_at = checked_at - 8 * 24 * 3600`); err != nil {
+		t.Fatal(err)
+	}
+	if requests := e.checkAgain(); len(requests) != 1 || !strings.HasSuffix(requests[0], strings.TrimPrefix(link(7), "https://pillows.su/f/")) {
 		t.Errorf("%v", requests)
 	}
 
@@ -297,11 +367,11 @@ func TestUpgradeCheck(t *testing.T) {
 	}
 
 	// Take two, dismiss one.
-	result, err := e.TakeUpgrades(e.ctx, []int64{a.ID, c.ID, 999})
+	result, err := e.TakeUpgrades(e.ctx, slices.Concat(choose(a), choose(e.offerFor(page)), []models.UpgradeChoice{{ID: 999}}))
 	if must(t, result, err); result.Applied != 2 || len(result.Failures) != 1 {
 		t.Fatalf("%+v", result)
 	}
-	if err := e.DismissUpgrades(e.ctx, []int64{b.ID}); err != nil {
+	if err := e.DismissUpgrades(e.ctx, choose(b)); err != nil {
 		t.Fatal(err)
 	}
 	list = e.offers()
@@ -331,7 +401,7 @@ func TestUpgradeCheck(t *testing.T) {
 	// Files that no offer is about go at the next start.
 	orphan := filepath.Join(e.Catalog.dir(), upgradePrefix+"orphan.mp3")
 	must(t, 0, os.WriteFile(orphan, nil, 0o644))
-	e.cleanUpgradeFiles(e.ctx)
+	e.CleanUpgrades(e.ctx)
 	if files := e.upgradeFiles(); len(files) != 1 {
 		t.Errorf("%v", files)
 	}
@@ -357,13 +427,214 @@ func TestUpgradeFromTheCatalog(t *testing.T) {
 	if len(list.Upgrades) != 1 || !slices.Contains(list.Upgrades[0].Reasons, "The sheet lists yours as tagged") {
 		t.Fatalf("%+v", list.Upgrades)
 	}
-	result, err := e.TakeUpgrades(e.ctx, []int64{list.Upgrades[0].ID})
+	result, err := e.TakeUpgrades(e.ctx, choose(list.Upgrades[0]))
 	if must(t, result, err); result.Applied != 1 {
 		t.Fatalf("%+v", result)
 	}
 	songs, err := e.lib.UpgradeSongs(e.ctx, id)
 	if o := must(t, songs, err)[0].Origin; o == nil || o.URL != link(2) || o.Availability != "Full" || o.SongKey != first.Key {
 		t.Errorf("%+v", o)
+	}
+}
+
+// oneOffer starts with a song and an offer for it.
+func oneOffer(t *testing.T) (e *env, songID int64, offer models.Upgrade) {
+	t.Helper()
+	e = newEnv(t)
+	songID = e.own("A Song", "a.mp3", soundClip(t, "mp3-64.mp3"))
+	e.host(1, "a.mp3", soundClip(t, "mp3-160.mp3"))
+	e.sheet(sheetSong("A Song", "CD Quality", "Full", "0:10", link(1)))
+	list := e.check()
+	if len(list.Upgrades) != 1 || list.Upgrades[0].Certainty != models.UpgradeConfirmed {
+		t.Fatalf("%+v", list.Upgrades)
+	}
+	return e, songID, list.Upgrades[0]
+}
+
+func TestDeadLinksDontBlockTheCheck(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{404, 410, 503} {
+		e := newEnv(t)
+		var songs []song
+		for i := range 6 {
+			title := "Song " + strings.Repeat("x", i+3)
+			e.own(title, title+".mp3", soundClip(t, "mp3-64.mp3"))
+			songs = append(songs, sheetSong(title, "CD Quality", "Full", "0:10", link(i)))
+			e.status(i, status)
+		}
+		e.host(5, "a.mp3", soundClip(t, "mp3-160.mp3"))
+		e.sheet(songs...)
+		list := e.check()
+		if gone := status != 503; gone != (len(list.Upgrades) == 1) || gone != list.Check.Finished || list.Check.Failed != 5 {
+			t.Errorf("%d: %+v", status, list)
+		}
+		requests := e.checkAgain()
+		if status == 503 { // What failed comes last, so that the next check gets further.
+			if list = e.offers(); len(list.Upgrades) != 1 || !strings.HasSuffix(requests[0], strings.TrimPrefix(link(5), "https://pillows.su/f/")) {
+				t.Errorf("%v, %+v", requests, list)
+			}
+		} else if len(requests) != 0 {
+			t.Errorf("%d: tried again: %v", status, requests)
+		}
+	}
+}
+
+func TestOffersSurviveAFailedCheck(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{503, 404} {
+		e, _, before := oneOffer(t)
+		e.status(1, status)
+		e.sheet(sheetSong("A Song", "CD Quality", "Full", "0:11", link(1)))
+		list := e.check()
+		if len(list.Upgrades) != 1 || list.Upgrades[0].Certainty != before.Certainty || len(e.upgradeFiles()) != 1 {
+			t.Fatalf("%d: %+v, files %v", status, list, e.upgradeFiles())
+		}
+		result, err := e.TakeUpgrades(e.ctx, choose(list.Upgrades...))
+		if must(t, result, err); result.Applied != 1 {
+			t.Errorf("%d: %+v", status, result)
+		}
+	}
+}
+
+// An offer follows what the sheet says about its file, and the name of the song.
+func TestOffersFollowTheSheet(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		sheet song
+		want  models.UpgradeCertainty
+	}{
+		{"nothing changed", sheetSong("A Song", "CD Quality", "Full", "0:10", link(1)), models.UpgradeConfirmed},
+		{"worse now", sheetSong("A Song", "Low Quality", "Tagged", "0:10", link(1)), ""},
+		{"another song now", sheetSong("Another", "CD Quality", "Full", "0:10", link(1)), ""},
+		{"the link is gone", sheetSong("A Song", "CD Quality", "Full", "0:10", link(2)), models.UpgradeUncertain},
+	} {
+		e, _, _ := oneOffer(t)
+		e.sheet(test.sheet)
+		e.reviewAfterRefresh(e.ctx)
+		list, files := e.offers().Upgrades, len(e.upgradeFiles())
+		if test.want == "" {
+			if len(list) != 0 || files != 0 {
+				t.Errorf("%s: %+v, %d files", test.name, list, files)
+			}
+			continue
+		}
+		if len(list) != 1 || list[0].Certainty != test.want || files != 1 || test.want == models.UpgradeUncertain && !slices.Contains(list[0].Notes, noteUnlisted) {
+			t.Errorf("%s: %+v, %d files", test.name, list, files)
+		}
+	}
+	// Without the check, only the certainty can follow a new name.
+	e, id, before := oneOffer(t)
+	if _, err := e.db.Exec(`UPDATE songs SET name = 'A Song (Demo)' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	after := e.offerFor(id)
+	if after.Certainty != models.UpgradeUncertain || !slices.Contains(after.Notes, noteRenamed) {
+		t.Errorf("renamed: %+v", after)
+	}
+	if result, err := e.TakeUpgrades(e.ctx, choose(before)); must(t, result, err).Applied != 0 {
+		t.Error("the offer from before the new name was applied")
+	}
+	if list := e.check(); slices.ContainsFunc(list.Upgrades, func(u models.Upgrade) bool { return u.Certainty == models.UpgradeConfirmed }) {
+		t.Errorf("renamed, and checked again: %+v", list.Upgrades)
+	}
+}
+
+func TestOnlyTheOfferThatWasSeenIsApplied(t *testing.T) {
+	t.Parallel()
+	e, id, before := oneOffer(t)
+	e.host(1, "a.opus", soundClip(t, "opus.opus"))
+	e.sheet(sheetSong("A Song", "CD Quality", "Full", "0:11", link(1)))
+	after := e.check().Upgrades
+	if len(after) != 1 || after[0].ID != before.ID || after[0].Revision == before.Revision {
+		t.Fatalf("%+v", after)
+	}
+	result, err := e.TakeUpgrades(e.ctx, choose(before))
+	if must(t, result, err); result.Applied != 0 || len(result.Failures) != 1 || result.Failures[0].Title != "A Song" || !strings.Contains(result.Failures[0].Error, "changed in the meantime") {
+		t.Errorf("%+v", result)
+	}
+	if err := e.DismissUpgrades(e.ctx, choose(before)); err == nil {
+		t.Error("the old offer was dismissed")
+	}
+	if path := e.librarySong(id).Filepath; !strings.HasSuffix(path, "a.mp3") {
+		t.Error(path)
+	}
+	result, err = e.TakeUpgrades(e.ctx, choose(after...))
+	if must(t, result, err); result.Applied != 1 {
+		t.Errorf("%+v", result)
+	}
+}
+
+func TestOtherLinksAreCheckedAfterADismissal(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	id := e.own("A Song", "a.mp3", soundClip(t, "mp3-64.mp3"))
+	e.host(1, "a.mp3", soundClip(t, "mp3-160.mp3"))
+	e.host(2, "a.mp3", soundClip(t, "mp3-160.mp3"))
+	e.sheet(sheetSong("A Song", "CD Quality", "Full", "0:10", link(1), link(2)))
+	first := e.check().Upgrades
+	if len(first) != 1 || len(e.checkAgain()) != 0 {
+		t.Fatalf("%+v", first)
+	}
+	if err := e.DismissUpgrades(e.ctx, choose(first...)); err != nil {
+		t.Fatal(err)
+	}
+	if requests := e.checkAgain(); len(requests) != 1 || e.offerFor(id).URL == first[0].URL {
+		t.Errorf("%v, %+v", requests, e.offers().Upgrades)
+	}
+}
+
+func TestOfferOfADeletedSong(t *testing.T) {
+	t.Parallel()
+	e, id, _ := oneOffer(t)
+	if err := e.lib.DeleteSong(e.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	e.CleanUpgrades(e.ctx)
+	if files := e.upgradeFiles(); len(files) != 0 || len(e.offers().Upgrades) != 0 {
+		t.Errorf("%v", files)
+	}
+}
+
+// Whatever comes at the same time, every offer keeps its file, and every file has an offer.
+func TestUpgradesAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	var songs []song
+	for i := range 6 {
+		title := "Song " + strings.Repeat("x", i+3)
+		e.own(title, title+".mp3", soundClip(t, "mp3-64.mp3"))
+		e.host(i, "a.mp3", soundClip(t, "mp3-160.mp3"))
+		songs = append(songs, sheetSong(title, "CD Quality", "Full", "0:10", link(i)))
+	}
+	e.sheet(songs...)
+	var wg sync.WaitGroup
+	for i := range 12 {
+		if err := e.CheckUpgrades(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Duration(i*37%200) * time.Millisecond)
+		if list := e.offers().Upgrades; len(list) > 0 {
+			wg.Go(func() { e.TakeUpgrades(e.ctx, choose(list[0])) })
+			wg.Go(func() { e.DismissUpgrades(e.ctx, choose(list[len(list)-1])) })
+			wg.Go(func() { e.CleanUpgrades(e.ctx) })
+		}
+		e.CancelUpgradeCheck()
+		e.waitFor(models.UpgradeCheckIdle)
+	}
+	wg.Wait()
+	list := e.offers()
+	for _, u := range list.Upgrades {
+		if _, err := os.Stat(filepath.Join(e.dir, *u.Theirs.Path)); err != nil {
+			t.Error(err)
+		}
+	}
+	if files := e.upgradeFiles(); len(files) != len(list.Upgrades) {
+		t.Errorf("%d offers, files %v", len(list.Upgrades), files)
+	}
+	partial, _ := filepath.Glob(filepath.Join(e.Catalog.dir(), partialPrefix+"*"))
+	if len(partial) != 0 {
+		t.Errorf("left behind: %v", partial)
 	}
 }
 

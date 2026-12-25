@@ -48,7 +48,7 @@ func New(conn *sql.DB, lib *library.Library, staticPath string, onDownloads func
 	c.upgrades.report = onUpgrades
 	c.upgrades.status = models.UpgradeCheck{State: models.UpgradeCheckIdle, Problems: []string{}}
 	c.removePartialFiles() // from a crash
-	c.cleanUpgradeFiles(context.Background())
+	c.CleanUpgrades(context.Background())
 	return c
 }
 
@@ -174,6 +174,7 @@ func (c *Catalog) Remove(ctx context.Context, sourceID int64) error {
 		return err
 	}
 	c.removeUnusedArtwork(ctx)
+	c.reviewAfterRefresh(ctx)
 	return nil
 }
 
@@ -185,6 +186,7 @@ func (c *Catalog) Refresh(ctx context.Context, sourceID int64, gid string) (mode
 		return models.CatalogSourceResult{}, err
 	}
 	refreshErr := c.refresh(ctx, s, gid, true)
+	c.reviewAfterRefresh(ctx)
 	if err := ctx.Err(); err != nil {
 		return models.CatalogSourceResult{}, err
 	}

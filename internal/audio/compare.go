@@ -35,6 +35,8 @@ type Passage struct {
 	// InYours means that something is on top of the music in yours, such as a tag, and
 	// InTheirs the same for theirs. Neither means that the parts just differ.
 	InYours, InTheirs bool
+	// GapInYours means that yours gets much quieter there, and theirs doesn't.
+	GapInYours, GapInTheirs bool
 }
 
 // Comparison describes a file, theirs, next to the one the user has, yours.
@@ -49,16 +51,20 @@ type Comparison struct {
 	// isn't certain that they are the same recording up to that point.
 	MissingStart, MissingEnd float64 // from yours
 	ExtraStart, ExtraEnd     float64 // from theirs
-	Passages                 []Passage
+	// CutStart and CutEnd mean that yours stops in the middle of the sound. If not, what is
+	// missing may never have been a part of the song.
+	CutStart, CutEnd bool
+	Passages         []Passage
 	// Similarity is that of the typical second, and Matching the share of seconds that match.
 	Similarity, Matching float64
+	Detail               Detail // only for the Same
 }
 
 const (
 	// Encoding the same recording again leaves a similarity of 0.95 or more, even at 64 kbps.
 	sameSegment = 0.9
-	// minGap is the shortest missing part worth a word.
-	minGap = 1.0
+	// minGap is the shortest missing part worth a word, in seconds. Encoders add less.
+	minGap = 0.3
 	// maxDrift is the largest difference in speed that two copies have by themselves.
 	maxDrift = 1e-4
 	// Longer differences are another version, not a tag.
@@ -196,8 +202,42 @@ func (m *matcher) judge(all []segment, offset int) (c Comparison) {
 	}
 	if c.Sameness != Same {
 		c.MissingStart, c.MissingEnd, c.ExtraStart, c.ExtraEnd = 0, 0, 0, 0
+		return c
 	}
+	sync := clockwork{c.Offset, drift}
+	c.CutStart, c.CutEnd = m.cut(sync, yourStart, yourEnd)
+	c.Detail = m.detail(inside, sync, first, last)
+	c.explain(m.loudnessLine(sync, first, last))
 	return c
+}
+
+// minTag is the shortest passage that can be a tag, in seconds. A segment that only touches
+// it counts too, so about half a second of that isn't really a part of it.
+const minTag = 1.5
+
+// explain finds the short differences that a whole second hides, and says what they are.
+func (c *Comparison) explain(line loudnessLine) {
+	for _, jump := range line.jumps() {
+		i := slices.IndexFunc(c.Passages, func(p Passage) bool {
+			return jump.At < p.At+p.Length+0.5 && jump.At+jump.Length > p.At-0.5
+		})
+		if i < 0 {
+			c.Passages = append(c.Passages, jump)
+		} else if c.Passages[i].Length < minTag { // The jump says more exactly where it is.
+			c.Passages[i].At, c.Passages[i].Length = jump.At, jump.Length
+		}
+	}
+	slices.SortFunc(c.Passages, func(a, b Passage) int { return cmp.Compare(a.At, b.At) })
+	for i := range c.Passages {
+		p := &c.Passages[i]
+		yours, theirs := line.rise(*p)
+		// A tag makes the one file louder, and changes nothing in the other. A word that was
+		// cut out does it the other way round.
+		p.InYours = p.InYours && p.Length >= minTag && yours > 1.5 && theirs > -1.5
+		p.InTheirs = p.InTheirs && p.Length >= minTag && theirs > 1.5 && yours > -1.5
+		p.GapInYours = !p.InTheirs && yours < theirs-3 && yours < -3
+		p.GapInTheirs = !p.InYours && theirs < yours-3 && theirs < -3
+	}
 }
 
 // steady reports whether the files run side by side, which chance doesn't do.
@@ -254,27 +294,6 @@ func median(all []segment, value func(segment) float64) float64 {
 	return values[len(values)/2]
 }
 
-// Cutoff is the highest frequency with sound in it, in Hz. Lossy encoders leave out what is
-// above some point, and converting the file to a better format doesn't bring it back.
-func (t *Track) Cutoff() int {
-	middle := 0.0
-	for _, p := range t.spectrum[10:40] {
-		middle += p / 30
-	}
-	const near = 3 // steps to average
-	limit := max(middle*math.Pow(10, -8.2), 1e-6)
-	for i := len(t.spectrum) - near; i >= 0; i-- {
-		sum := 0.0
-		for _, p := range t.spectrum[i : i+near] {
-			sum += p / near
-		}
-		if sum > limit {
-			return (i + near) * spectrumStep
-		}
-	}
-	return 0
-}
-
 // segment is about one second in which both files play.
 type segment struct {
 	at         int     // where it starts in yours, in samples
@@ -282,6 +301,7 @@ type segment struct {
 	similarity float64 // 1 if both sound the same
 	gainYours  float64 // how much of theirs is in yours
 	gainTheirs float64 // how much of yours is in theirs
+	bass       float64 // the similarity below bands, or -1 without any sound there
 }
 
 type matcher struct {
@@ -452,16 +472,24 @@ func (m *matcher) segment(yours, theirs []float32) (s segment) {
 
 	total, both, ofYours, ofTheirs := 0.0, 0.0, 0.0, 0.0
 	counted := 0.0
+	sumOf := func(from, to int) (sum [3]float64) {
+		for i := bin(from); i < bin(to); i++ {
+			turn := cmplx.Rect(1, 2*math.Pi*float64(i)*delay/segmentSize)
+			sum[0] += real(m.u[i] * cmplx.Conj(m.c[i]) * turn)
+			sum[1] += real(m.u[i])*real(m.u[i]) + imag(m.u[i])*imag(m.u[i])
+			sum[2] += real(m.c[i])*real(m.c[i]) + imag(m.c[i])*imag(m.c[i])
+		}
+		return sum
+	}
 	var sums [len(bands)][3]float64
 	for b, band := range bands {
-		for i := bin(band.from); i < bin(band.to); i++ {
-			turn := cmplx.Rect(1, 2*math.Pi*float64(i)*delay/segmentSize)
-			sums[b][0] += real(m.u[i] * cmplx.Conj(m.c[i]) * turn)
-			sums[b][1] += real(m.u[i])*real(m.u[i]) + imag(m.u[i])*imag(m.u[i])
-			sums[b][2] += real(m.c[i])*real(m.c[i]) + imag(m.c[i])*imag(m.c[i])
-		}
+		sums[b] = sumOf(band.from, band.to)
 		ofYours += sums[b][1]
 		ofTheirs += sums[b][2]
+	}
+	s.bass = -1
+	if sum := sumOf(40, bands[0].from); sum[1] > ofYours*1e-2 || sum[2] > ofTheirs*1e-2 {
+		s.bass = math.Abs(sum[0]) / math.Sqrt(max(sum[1]*sum[2], 1e-20))
 	}
 	for _, sum := range sums {
 		both += sum[0]

@@ -143,10 +143,12 @@
 		</div>
 	</div>
 	{#if listening && upgrade.yours.path && upgrade.theirs.path}
-		<UpgradePlayer
-			yours={upgrade.yours.path}
-			theirs={upgrade.theirs.path}
-			offset={upgrade.offset}
-		/>
+		{#key upgrade.theirs.path}
+			<UpgradePlayer
+				yours={upgrade.yours.path}
+				theirs={upgrade.theirs.path}
+				offset={upgrade.offset}
+			/>
+		{/key}
 	{/if}
 </li>

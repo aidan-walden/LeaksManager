@@ -62,6 +62,7 @@ export type {
     UpdateSongInput,
     Upgrade,
     UpgradeCheck,
+    UpgradeChoice,
     UpgradeFailure,
     UpgradeFile,
     UpgradeList,

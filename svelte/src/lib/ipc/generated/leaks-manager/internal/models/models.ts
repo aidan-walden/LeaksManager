@@ -764,6 +764,11 @@ export interface Upgrade {
      * The Music app keeps its copy of the old file.
      */
     "inMusicApp": boolean;
+
+    /**
+     * Revision is another one when a check finds out something else under the same ID.
+     */
+    "revision": string;
 }
 
 /**
@@ -862,6 +867,14 @@ export enum UpgradeCheckState {
      */
     UpgradeCheckDownload = "downloading",
 };
+
+/**
+ * UpgradeChoice is an offer as the user saw it. One that changed since isn't taken.
+ */
+export interface UpgradeChoice {
+    "id": number;
+    "revision": string;
+}
 
 export interface UpgradeFailure {
     "title": string;

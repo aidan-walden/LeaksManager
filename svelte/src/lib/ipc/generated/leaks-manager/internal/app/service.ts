@@ -26,8 +26,8 @@ export function AddCatalogSource(sheetURL: string, mainArtist: string): $Cancell
 /**
  * ApplyUpgrades replaces the audio of the songs. Nothing else about them changes.
  */
-export function ApplyUpgrades(ids: number[] | null): $CancellablePromise<models$0.UpgradeResult> {
-    return $Call.ByID(2464667065, ids);
+export function ApplyUpgrades(choices: models$0.UpgradeChoice[] | null): $CancellablePromise<models$0.UpgradeResult> {
+    return $Call.ByID(2464667065, choices);
 }
 
 export function CancelAppleSignIn(loginID: string): $CancellablePromise<void> {
@@ -109,8 +109,8 @@ export function DeleteSong(songID: number): $CancellablePromise<void> {
     return $Call.ByID(4277210810, songID);
 }
 
-export function DismissUpgrades(ids: number[] | null): $CancellablePromise<void> {
-    return $Call.ByID(150977801, ids);
+export function DismissUpgrades(choices: models$0.UpgradeChoice[] | null): $CancellablePromise<void> {
+    return $Call.ByID(150977801, choices);
 }
 
 /**

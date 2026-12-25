@@ -55,7 +55,8 @@ JSON contract (`internal/models/models.go`): a nullable output is a pointer with
 - `internal/icloud/` signs in to Apple and uploads to the iCloud Music Library through the unofficial `amcore-hiro-go` SDK. It works on every platform. Never log a sign-in's arguments. `signin.go` asks `grandslam` first whether the account has security keys, because the SDK's sign-in only knows codes.
 - `internal/icloudsync/` brings the songs that the user uploaded to iCloud down into the library. See "iCloud Sync".
 - `internal/audio/` decodes songs and compares them: the same recording, what is missing, how good. It has no CGO and needs no ffmpeg. See "Upgrades".
-- `internal/audiofile/` recognizes a downloaded file by its content. Use it for every file that didn't come from the user.
+- `internal/audiofile/` recognizes a downloaded file by its content. Use it for every file that didn't come from the user. It counts a file's parts before TagLib sees it (`limits.go`), because a crafted file of a few megabytes takes TagLib minutes and gigabytes.
+- `internal/mp4box/` walks through an MP4 file's boxes. Use it instead of a parser that builds an object for every box.
 - `internal/grandslam/` signs in to Apple's GrandSlam service and trades a confirmed security key for a token that the SDK takes as the password. It links to one unexported SDK function; `TestProvisionOptionsMatchTheSDK` guards it when the SDK is updated. `grandslamtest` is a fake Apple for tests: never test with a real account.
 - `internal/securitykey/` gets a signature from a FIDO2 key, over USB or through `webauthn.dll` on Windows.
 - `internal/catalog/` reads Google Sheets trackers, caches them, and downloads their songs. Sheets and downloads are untrusted: make every request through `request` in `client.go`, which refuses private addresses. It never writes library tables itself.
@@ -113,8 +114,11 @@ The checkbox in Settings → Apple Music brings the user's uploads from iCloud d
 Finds better files in the sheets for songs of the library (`internal/catalog/upgrade*.go`), and swaps only the audio.
 
 - **Another version is another song.** `identify` splits a title into song and version. An uncertain match may be offered, but never as "Better" (`confirmed`).
-- **Only what was heard counts.** A bitrate can be fake, so `JudgeQuality` also looks at the treble. Better in one way and worse in another is a trade-off. A difference in a short passage is only a hint of a tag.
-- Results are in `song_upgrades`, with a fingerprint of the song's file and the sheet's claims. The same result isn't found out or offered twice.
+- **"Better" is applied without anyone listening, so it has to be right.** In doubt an offer is "Not certain", with the plain reason. Only a wrong song or a file that is clearly worse is rejected.
+- **Only what was heard counts.** A bitrate can be fake, so `JudgeQuality` compares the treble, the bass and the stereo sides (`audio.Detail`). A high cutoff proves nothing, and more treble alone is never "Better". `OtherMix` finds other drums, louder vocals and the like. The limits come from many real encodes: after a change, compare a lot of real songs again, not only the generated clips.
+- What is new at the start or the end only belongs to the song if yours stops abruptly there and the new length fits the sheet.
+- Results are in `song_upgrades`, with a fingerprint of the song's file and the sheet's claims. The same result isn't found out or offered twice. The migration explains the states.
+- An offer stays when a later check fails, and follows the sheet and the song's name (`reviewOffers`). The renderer sends the `Revision` that the user saw, and another one is refused.
 - `Library.ReplaceAudio` is the only way to swap a file: complete new file, then the database, then the old file goes to `replaced/`. `FinishUpgrades` repeats the last step after a crash. A song in the Music app keeps its old file in place.
 - The swap changes nothing in iCloud and doesn't reset `synced`. It adds a row to `icloud_replacements`, which the next push works off (`internal/applemusic/replace.go`): upload the new track, compare its audio, link it, then delete the old one by its stored ID. **Any doubt keeps the old track.** Save the state before each step that Apple sees, so that a crash never causes a second upload.
 - What the user edits on the old track after the upload is carried over to the new one before the song is linked, and again before the deletion (`CarryOver` in `internal/icloud/replace.go`).

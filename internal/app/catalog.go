@@ -101,12 +101,12 @@ func (s *Service) ContinueUpgradeCheck() { s.catalog.ContinueUpgradeCheck() }
 func (s *Service) CancelUpgradeCheck() { s.catalog.CancelUpgradeCheck() }
 
 // ApplyUpgrades replaces the audio of the songs. Nothing else about them changes.
-func (s *Service) ApplyUpgrades(ctx context.Context, ids []int64) (models.UpgradeResult, error) {
-	return s.catalog.TakeUpgrades(ctx, ids)
+func (s *Service) ApplyUpgrades(ctx context.Context, choices []models.UpgradeChoice) (models.UpgradeResult, error) {
+	return s.catalog.TakeUpgrades(ctx, choices)
 }
 
-func (s *Service) DismissUpgrades(ctx context.Context, ids []int64) error {
-	return s.catalog.DismissUpgrades(ctx, ids)
+func (s *Service) DismissUpgrades(ctx context.Context, choices []models.UpgradeChoice) error {
+	return s.catalog.DismissUpgrades(ctx, choices)
 }
 
 // UseFileForUpgrade takes a file that the user downloaded in the browser for an upgrade.

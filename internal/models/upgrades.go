@@ -76,6 +76,14 @@ type Upgrade struct {
 	CanTag     bool          `json:"canTag"`
 	ICloud     UpgradeICloud `json:"icloud"`
 	InMusicApp bool          `json:"inMusicApp"` // The Music app keeps its copy of the old file.
+	// Revision is another one when a check finds out something else under the same ID.
+	Revision string `json:"revision"`
+}
+
+// UpgradeChoice is an offer as the user saw it. One that changed since isn't taken.
+type UpgradeChoice struct {
+	ID       int64  `json:"id"`
+	Revision string `json:"revision"`
 }
 
 type UpgradeCheckState string

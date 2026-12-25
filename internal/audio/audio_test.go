@@ -3,9 +3,11 @@ package audio
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	. "leaks-manager/internal/audio/audiotest"
@@ -17,11 +19,14 @@ import (
 //	ffmpeg -i song.wav -b:a 64k mp3-64.mp3
 //	ffmpeg -i song.wav -b:a 160k mp3-160.mp3
 //	ffmpeg -i mp3-64.mp3 -b:a 160k fake-160.mp3
+//	ffmpeg -i song.wav -b:a 32k low.opus && ffmpeg -i low.opus -ar 44100 -b:a 160k opus-160.mp3
 //	ffmpeg -i song.wav -b:a 96k aac.m4a
 //	ffmpeg -i song.wav -c:a libvorbis -q:a 2 vorbis.ogg
 //	ffmpeg -i song.wav -b:a 48k opus.opus
 //	ffmpeg -i song.wav -t 2 -c:a alac alac.m4a        (and flac.flac, aiff.aiff)
-func clipSong() []float32 { return Mix(Beat(1, 10), Voice(1, 9), 0.5) }
+func clipSong() []float32 {
+	return Mix(Scale(Mix(Beat(1, 10), Voice(1, 9), 0.5), 0.7), Bass(1, 10), 0)
+}
 
 func load(t *testing.T, path string) *Track {
 	t.Helper()
@@ -77,34 +82,192 @@ func TestFormats(t *testing.T) {
 	}
 }
 
+// decode returns a file's samples, as they were before WAV turned them down.
+func decode(t *testing.T, path string) (song []float32) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	d, err := open(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]float32, 8192)
+	for {
+		n, err := d.Read(buf)
+		song = append(song, buf[:n]...)
+		if errors.Is(err, io.EOF) {
+			return Scale(song, 1/0.6)
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestQualityOfRealFiles(t *testing.T) {
 	t.Parallel()
-	info := func(name, codec string, kbps int) Info {
-		return Info{Codec: codec, Kbps: kbps, Channels: 1, Rate: Rate, Cutoff: load(t, "testdata/"+name).Cutoff()}
+	type file struct {
+		info  Info
+		track *Track
 	}
-	low, high := info("mp3-64.mp3", "MP3", 64), info("mp3-160.mp3", "MP3", 160)
-	fake, aac := info("fake-160.mp3", "MP3", 160), info("aac.m4a", "AAC", 96)
-	wav := Info{Codec: "WAV", Lossless: true, Rate: Rate, Channels: 1, Cutoff: track(t, clipSong()).Cutoff()}
-	fakeWAV := wav
-	fakeWAV.Cutoff = track(t, Dull(clipSong(), 16_000)).Cutoff()
+	of := func(codec string, kbps int, track *Track) file {
+		return file{Info{Codec: codec, Kbps: kbps, Lossless: kbps == 0, Channels: 1, Rate: Rate, Cutoff: track.Cutoff()}, track}
+	}
+	clip := func(name, codec string, kbps int) file { return of(codec, kbps, load(t, "testdata/"+name)) }
+	low, high := clip("mp3-64.mp3", "MP3", 64), clip("mp3-160.mp3", "MP3", 160)
+	fake, opus, aac := clip("fake-160.mp3", "MP3", 160), clip("opus-160.mp3", "MP3", 160), clip("aac.m4a", "AAC", 96)
+	wav := of("WAV", 0, track(t, clipSong()))
+	decoded := decode(t, "testdata/mp3-64.mp3")
+	// Clipping fills the treble again, so that the file doesn't look like a copy.
+	louder := func(times float32) file { return of("WAV", 0, track(t, Clip(decoded, times))) }
+	dull := of("MP3", 64, track(t, Dull(clipSong(), 5000)))
+	dullHigh := of("MP3", 160, dull.track)
+	dullHigh.track = track(t, Mix(Dull(clipSong(), 5000), Scale(Dull(Beat(8, 10), 5000), 0.003), 0))
+	for _, test := range []struct {
+		name          string
+		yours, theirs file
+		want          []Quality
+	}{
+		{"higher bitrate", low, high, []Quality{QualityBetter}},
+		{"lossless", low, wav, []Quality{QualityBetter}},
+		{"made from yours", low, fake, []Quality{QualityCopy}},
+		{"made from yours, lossless", low, of("WAV", 0, track(t, decoded)), []Quality{QualityCopy, QualityDull}},
+		{"made from yours, and twice as loud", low, louder(2), []Quality{QualityCopy}},
+		{"made from yours, and 4 times as loud", low, louder(4), []Quality{QualityUnclear, QualityDull}},
+		{"made from yours, and 8 times as loud", low, louder(8), []Quality{QualityUnclear, QualityDull}},
+		{"made from Opus at a low bitrate", low, opus, []Quality{QualityUnclear}},
+		{"a small gap", low, aac, []Quality{QualityUnclear, QualityBetter}},
+		{"lossless for a good file", high, wav, []Quality{QualityUnclear}},
+		{"fake lossless for a good file", high, of("WAV", 0, low.track), []Quality{QualityDull}},
+		{"yours is the fake", fake, high, []Quality{QualityClearer}},
+		{"more treble at a lower bitrate", fake, clip("mp3-160.mp3", "MP3", 64), []Quality{QualityMixed}},
+		{"a dull song", dull, dullHigh, []Quality{QualityDull}},
+		{"lower bitrate", high, low, []Quality{QualityWorse}},
+		{"the same", high, high, []Quality{QualitySame}},
+	} {
+		d := compare(t, test.yours.track, test.theirs.track).Detail
+		if got := JudgeQuality(test.yours.info, test.theirs.info, d); !slices.Contains(test.want, got) {
+			t.Errorf("%s: %v, want %v: %+v, %+v, %+v", test.name, got, test.want, test.yours.info, test.theirs.info, d)
+		}
+	}
+}
+
+func TestMonoNeedsHalfTheBitrate(t *testing.T) {
+	t.Parallel()
+	mp3 := func(kbps, channels int, mono bool) Info {
+		return Info{Codec: "MP3", Kbps: kbps, Channels: channels, Mono: mono}
+	}
 	for _, test := range []struct {
 		name          string
 		yours, theirs Info
-		want          Quality
+		higher        bool
 	}{
-		{"higher bitrate", low, high, QualityBetter},
-		{"fake 320", low, fake, QualityFake},
-		{"better codec", low, aac, QualityBetter},
-		{"lossless", high, wav, QualityBetter},
-		{"fake lossless", high, fakeWAV, QualityWorse},
-		{"fake lossless for a low bitrate", low, fakeWAV, QualityFake},
-		{"yours is the fake", fake, high, QualityBetter},
-		{"lower bitrate", high, low, QualityWorse},
-		{"the same", high, high, QualitySame},
+		{"both are mono", mp3(64, 1, true), mp3(160, 1, true), true},
+		{"the same in both channels", mp3(128, 2, true), mp3(160, 1, true), true},
+		{"mono for stereo", mp3(128, 2, false), mp3(96, 1, true), false},
+		{"stereo for mono", mp3(96, 1, true), mp3(128, 2, false), false},
 	} {
-		if got := JudgeQuality(test.yours, test.theirs); got != test.want {
-			t.Errorf("%s: %v, want %v: %+v, %+v", test.name, got, test.want, test.yours, test.theirs)
+		if got := Higher(test.theirs, test.yours); got != test.higher {
+			t.Errorf("%s: %v", test.name, got)
 		}
+	}
+}
+
+func TestStereo(t *testing.T) {
+	t.Parallel()
+	middle, side, other := Mix(Beat(12, 14), Voice(12, 14), 0), Scale(Beat(13, 14), 0.4), Scale(Beat(14, 14), 0.4)
+	minus := func(a []float32) []float32 { return Scale(a, -1) }
+	stereo := func(left, right []float32) *Track {
+		return load(t, StereoWAV(t, t.TempDir(), "song.wav", left, right))
+	}
+	left, right := Mix(middle, side, 0), Mix(middle, minus(side), 0)
+	yours := stereo(left, right)
+	for _, test := range []struct {
+		name   string
+		theirs *Track
+		want   Stereo
+	}{
+		{"the same", yours, StereoSame},
+		{"one channel", track(t, middle), StereoLost},
+		{"both the same", stereo(middle, middle), StereoLost},
+		{"left only", stereo(left, Silence(14)), StereoLost},
+		{"something else on the sides", stereo(Mix(middle, other, 0), Mix(middle, minus(other), 0)), StereoOther},
+		{"wider", stereo(Mix(left, side, 0), Mix(right, minus(side), 0)), StereoOther},
+	} {
+		if c := compare(t, yours, test.theirs); c.Sameness != Same || c.Detail.Stereo != test.want {
+			t.Errorf("%s: %+v", test.name, c)
+		}
+	}
+	if c := compare(t, track(t, middle), yours); c.Detail.Stereo != StereoGained || !c.Detail.YoursMono {
+		t.Errorf("yours is mono: %+v", c.Detail)
+	}
+}
+
+func TestOtherMixes(t *testing.T) {
+	t.Parallel()
+	beat, bass, voice, hats := Beat(1, 10), Bass(1, 10), Voice(1, 9), Hats(1, 10)
+	mix := func(ofBass, ofVoice, ofHats float32) []float32 {
+		return Scale(Mix(Mix(Mix(beat, Scale(bass, 1.4*ofBass), 0), Scale(voice, ofVoice), 0.5), Scale(hats, ofHats), 0), 0.7)
+	}
+	song := mix(1, 1, 1)
+	yours := track(t, song)
+	info := Info{Codec: "MP3", Kbps: 128, Channels: 2, Rate: Rate}
+	distorted := make([]float32, len(song))
+	for i, v := range song {
+		distorted[i] = float32(math.Tanh(3*float64(v))) / 2
+	}
+	for name, theirs := range map[string][]float32{
+		"no hi-hats":     mix(1, 1, 0),
+		"other hi-hats":  Mix(mix(1, 1, 0), Scale(Hats(2, 10), 0.7), 0),
+		"no bass":        mix(0, 1, 1),
+		"other bass":     Mix(mix(0, 1, 1), Bass(2, 10), 0),
+		"louder bass":    mix(2, 1, 1),
+		"louder vocals":  mix(1, 2, 1),
+		"quieter vocals": mix(1, 0.5, 1),
+		"an echo":        Echo(song),
+		"distortion":     distorted,
+		"less treble":    Mix(Scale(song, 0.5), Dull(Scale(song, 0.5), 3000), 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if c := compare(t, yours, track(t, theirs)); c.Sameness == Same && !c.Detail.OtherMix(info, info) {
+				t.Errorf("%+v", c)
+			}
+		})
+	}
+	// The encoders and the volume are no other mix.
+	clip := track(t, clipSong())
+	for _, name := range []string{"mp3-64.mp3", "mp3-160.mp3", "aac.m4a", "vorbis.ogg", "opus.opus"} {
+		if c := compare(t, clip, load(t, "testdata/"+name)); c.Sameness != Same || c.Detail.OtherMix(info, info) {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+	if c := compare(t, yours, track(t, Scale(song, 0.4))); c.Detail.OtherMix(info, info) {
+		t.Errorf("quieter: %+v", c)
+	}
+}
+
+// Only a file that stops in the middle of the sound lacks something for sure.
+func TestAbruptEnds(t *testing.T) {
+	t.Parallel()
+	song := Mix(Beat(15, 24), Voice(15, 24), 0)
+	full := track(t, song)
+	c := compare(t, track(t, Cut(song, 5.5, 19.4)), full)
+	if !c.CutStart || !c.CutEnd || !near(c.MissingStart, 5.5) || !near(c.MissingEnd, 4.6) {
+		t.Errorf("cut off: %+v", c)
+	}
+	faded := append([]float32(nil), song...)
+	for i := range Rate * 2 {
+		faded[i] *= float32(i) / Rate / 2
+		faded[len(faded)-1-i] *= float32(i) / Rate / 2
+	}
+	whole := append(append(Silence(0.3), faded...), Silence(0.3)...)
+	with := append(append(Voice(16, 4), whole...), Beat(17, 20)...)
+	c = compare(t, track(t, whole), track(t, with))
+	if c.Sameness != Same || c.CutStart || c.CutEnd || c.MissingStart < 3 || c.MissingEnd < 15 {
+		t.Errorf("talk before it and another song after it: %+v", c)
 	}
 }
 
@@ -180,18 +343,44 @@ func TestOtherRecordings(t *testing.T) {
 	}
 }
 
-func TestTag(t *testing.T) {
+func TestPassages(t *testing.T) {
 	t.Parallel()
 	song := Mix(Beat(6, 26), Voice(6, 26), 0)
 	clean := track(t, song)
-	tagged := track(t, Mix(song, Voice(7, 2.5), 14))
-	c := compare(t, tagged, clean)
-	if c.Sameness != Same || len(c.Passages) != 1 || !c.Passages[0].InYours || math.Abs(c.Passages[0].At-14) > 1.5 {
-		t.Errorf("yours is tagged: %+v", c)
+	with := func(change func(song []float32) []float32) *Track {
+		return track(t, change(append([]float32(nil), song...)))
 	}
-	c = compare(t, clean, tagged)
-	if c.Sameness != Same || len(c.Passages) != 1 || !c.Passages[0].InTheirs {
-		t.Errorf("theirs is tagged: %+v", c)
+	silent := func(at, length float64) func([]float32) []float32 {
+		return func(song []float32) []float32 {
+			clear(song[int(at*Rate):int((at+length)*Rate)])
+			return song
+		}
+	}
+	one := func(name string, c Comparison, at float64, want Passage) {
+		t.Helper()
+		if c.Sameness != Same || len(c.Passages) != 1 || math.Abs(c.Passages[0].At-at) > 1.5 {
+			t.Errorf("%s: %+v", name, c)
+			return
+		}
+		if got := c.Passages[0]; got.InYours != want.InYours || got.InTheirs != want.InTheirs || got.GapInYours != want.GapInYours || got.GapInTheirs != want.GapInTheirs {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	tagged := with(func(song []float32) []float32 { return Mix(song, Voice(7, 2.5), 14) })
+	one("yours is tagged", compare(t, tagged, clean), 14, Passage{InYours: true})
+	one("theirs is tagged", compare(t, clean, tagged), 14, Passage{InTheirs: true})
+	censored := with(silent(10, 0.4))
+	one("a word is missing in theirs", compare(t, clean, censored), 10, Passage{GapInTheirs: true})
+	one("a word is missing in yours", compare(t, censored, clean), 10, Passage{GapInYours: true})
+	// Another line in the place of one isn't on top of anything.
+	other := with(func(song []float32) []float32 {
+		line := Mix(Beat(6, 26), Voice(18, 3), 11)
+		return append(append(Cut(song, 0, 11), Cut(line, 11, 14)...), Cut(song, 14, 26)...)
+	})
+	for name, c := range map[string]Comparison{"another line in theirs": compare(t, clean, other), "another line in yours": compare(t, other, clean)} {
+		if len(c.Passages) == 0 && c.Sameness == Same || slices.ContainsFunc(c.Passages, func(p Passage) bool { return p.InYours || p.InTheirs }) {
+			t.Errorf("%s: %+v", name, c)
+		}
 	}
 }
 

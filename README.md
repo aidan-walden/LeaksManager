@@ -66,7 +66,7 @@ Songs are saved in `uploads/songs/` and artwork in `uploads/artwork/`. The app c
 
 When a song that came from your iCloud Music Library is deleted in Apple Music, it leaves the library here too, but its file is kept in `removed/`. Nothing in the app needs that folder. A song that you added here yourself, or that has edits you haven't synced, stays. It isn't uploaded again unless you choose "Upload to Apple Music Again" in its menu.
 
-An upgrade keeps the song's earlier file in `replaced/`, so that you can undo it. Catalog → Upgrades shows how much space these files take up and can delete them. If the song is in your iCloud Music Library, the next sync uploads the new audio there and then deletes the old track.
+An upgrade keeps the song's earlier file in `replaced/`, so that you can undo it. Only upgrades that are certain are marked “Better”, and the app would rather say “Not certain” than be wrong. Catalog → Upgrades shows how much space these files take up and can delete them. If the song is in your iCloud Music Library, the next sync uploads the new audio there and then deletes the old track.
 
 ## Metadata Workflow
 
@@ -96,6 +96,7 @@ Tags can be written to MP3, M4A, FLAC, and OGG files.
 │   ├── library/               # CRUD, import workflow, tag write-back, settings
 │   ├── metadata/              # reading and writing audio tags
 │   ├── models/                # types shared with the renderer
+│   ├── mp4box/                # walks through the boxes of MP4 files
 │   ├── securitykey/           # FIDO2 keys: USB, or the dialog of Windows
 │   └── storage/               # data folder and upload path guards
 ├── build/                     # packaging for each platform
@@ -109,4 +110,4 @@ Tags can be written to MP3, M4A, FLAC, and OGG files.
 
 ## License
 
-Leaks Manager is free software under the [GNU Affero General Public License v3.0](LICENSE). It includes [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go), which has the same license.
+Leaks Manager is free software under the [GNU Affero General Public License v3.0](LICENSE). It includes [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go), which has the same license. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) has the notices of the audio decoders.

@@ -1,12 +1,10 @@
 package catalog
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 
 	"leaks-manager/internal/audio"
@@ -56,9 +54,9 @@ func judge(c candidate, yours, theirs *audioFile, compared audio.Comparison) (v 
 			v.drawbacks = append(v.drawbacks, "Lower quality: "+bitrates(yours.info, theirs.info))
 		}
 		if longer := theirs.secs - yours.secs; longer > lengthMargin {
-			v.reasons = append(v.reasons, fmt.Sprintf("The new file is %s longer", inSeconds(longer)))
+			v.reasons = append(v.reasons, fmt.Sprintf("The new file is %s longer", aFewSeconds(longer)))
 		} else if longer < -lengthMargin {
-			v.drawbacks = append(v.drawbacks, fmt.Sprintf("The new file is %s shorter", inSeconds(-longer)))
+			v.drawbacks = append(v.drawbacks, fmt.Sprintf("The new file is %s shorter", aFewSeconds(-longer)))
 		}
 		v.reasons = append(v.reasons, c.tagReason()...)
 		if len(v.reasons) == 0 {
@@ -79,33 +77,59 @@ func judge(c candidate, yours, theirs *audioFile, compared audio.Comparison) (v 
 		return verdict{rejection: "It is another recording."}
 	}
 	unsure := func(note string) { v.notes = append(v.notes, note) }
-	for _, f := range []*audioFile{yours, theirs} {
-		f.info.Cutoff = cmp.Or(f.info.Cutoff, f.track.Cutoff())
-	}
-	switch audio.JudgeQuality(yours.info, theirs.info) {
+	d := compared.Detail
+	yours.info.Mono, theirs.info.Mono = d.YoursMono, d.TheirsMono
+	quality := audio.JudgeQuality(yours.info, theirs.info, d)
+	higher, treble := bitrates(yours.info, theirs.info), theirs.info.Cutoff/1000
+	clearer := fmt.Sprintf("Clearer sound: the treble reaches %d kHz, and %d kHz in yours", treble, yours.info.Cutoff/1000)
+	switch quality {
 	case audio.QualityBetter:
-		if audio.Higher(theirs.info, yours.info) {
-			v.reasons = append(v.reasons, bitrates(yours.info, theirs.info))
-		} else {
-			v.reasons = append(v.reasons, fmt.Sprintf("Clearer sound: the treble reaches %d kHz, and %d kHz in yours",
-				theirs.info.Cutoff/1000, yours.info.Cutoff/1000))
-		}
+		v.reasons = append(v.reasons, higher)
+	case audio.QualityUnclear:
+		v.reasons = append(v.reasons, higher)
+		unsure("The bitrate is higher, but the sound doesn't show whether it is better")
+	case audio.QualityDull:
+		v.reasons = append(v.reasons, higher)
+		unsure(fmt.Sprintf("The treble of the new file ends at %d kHz, so the higher bitrate may not be heard", treble))
+	case audio.QualityClearer:
+		v.reasons = append(v.reasons, clearer)
+		unsure("The bitrate isn't higher, so more treble may not mean a better file")
+	case audio.QualityMixed:
+		v.reasons = append(v.reasons, clearer)
+		v.drawbacks = append(v.drawbacks, "Lower bitrate: "+higher)
 	case audio.QualityWorse:
 		if theirs.info.Cutoff < yours.info.Cutoff-1000 {
-			v.drawbacks = append(v.drawbacks, fmt.Sprintf("Duller sound: the treble reaches only %d kHz, and %d kHz in yours",
-				theirs.info.Cutoff/1000, yours.info.Cutoff/1000))
+			v.drawbacks = append(v.drawbacks, fmt.Sprintf("Duller sound: the treble reaches only %d kHz, and %d kHz in yours", treble, yours.info.Cutoff/1000))
 		} else {
-			v.drawbacks = append(v.drawbacks, "Lower quality: "+bitrates(yours.info, theirs.info))
+			v.drawbacks = append(v.drawbacks, "Lower quality: "+higher)
 		}
-	case audio.QualityUnclear:
-		v.reasons = append(v.reasons, bitrates(yours.info, theirs.info))
-		unsure("The bitrate is higher, but the sound doesn't show whether it is better")
 	}
-	if compared.MissingStart > 0 {
-		v.reasons = append(v.reasons, fmt.Sprintf("Yours is missing the first %s", inSeconds(compared.MissingStart)))
+	switch d.Stereo {
+	case audio.StereoLost:
+		v.drawbacks = append(v.drawbacks, "The new file isn't in stereo, and yours is")
+	case audio.StereoGained:
+		v.reasons = append(v.reasons, "The new file is in stereo, and yours isn't")
+		unsure("Stereo can also be added afterwards")
+	case audio.StereoOther:
+		unsure("The left and right sides sound different. It can be another mix")
 	}
-	if compared.MissingEnd > 0 {
-		v.reasons = append(v.reasons, fmt.Sprintf("Yours is missing the last %s", inSeconds(compared.MissingEnd)))
+
+	// More music isn't always more of the song: it can be an intro, talk or the next one.
+	fits := c.fitsSheet(yours, theirs)
+	for _, part := range []struct {
+		length  float64
+		cut     bool
+		missing string
+		more    string
+	}{{compared.MissingStart, compared.CutStart, "first", "start"}, {compared.MissingEnd, compared.CutEnd, "last", "end"}} {
+		switch {
+		case part.length == 0:
+		case part.cut && fits:
+			v.reasons = append(v.reasons, fmt.Sprintf("Yours is missing the %s %s", part.missing, inSeconds(part.length)))
+		default:
+			v.reasons = append(v.reasons, fmt.Sprintf("The new file has %s more at the %s", aFewSeconds(part.length), part.more))
+			unsure(fmt.Sprintf("What is new at the %s may not belong to the song", part.more))
+		}
 	}
 	if compared.ExtraStart > 0 {
 		v.drawbacks = append(v.drawbacks, fmt.Sprintf("The new file is missing the first %s", inSeconds(compared.ExtraStart)))
@@ -114,8 +138,18 @@ func judge(c candidate, yours, theirs *audioFile, compared audio.Comparison) (v 
 		v.drawbacks = append(v.drawbacks, fmt.Sprintf("The new file is missing the last %s", inSeconds(compared.ExtraEnd)))
 	}
 
-	inYours := slices.DeleteFunc(slices.Clone(compared.Passages), func(p audio.Passage) bool { return !p.InYours })
-	if c.untagged {
+	var tags []string // when something is on top of the music in yours
+	for _, p := range compared.Passages {
+		if p.InYours {
+			tags = append(tags, clock(p.At))
+		}
+	}
+	onlyTags := compared.Sameness == audio.Same && len(tags) > 0 && len(tags) == len(compared.Passages)
+	tagGone := c.untagged && onlyTags && len(tags) <= 2
+	switch {
+	case tagGone:
+		v.reasons = append(v.reasons, fmt.Sprintf("Without the tag that the sheet lists for yours: it is at %s", strings.Join(tags, " and ")))
+	case c.untagged:
 		v.reasons = append(v.reasons, c.tagReason()...)
 		if len(compared.Passages) == 0 && compared.Sameness == audio.Same {
 			unsure("Both files sound the same, so the tag may be in both or in neither")
@@ -124,18 +158,28 @@ func judge(c candidate, yours, theirs *audioFile, compared audio.Comparison) (v 
 	if compared.Sameness == audio.Unsure {
 		unsure("They sound alike, but not like the same recording. It can be another mix or version")
 	} else {
+		if d.OtherMix(yours.info, theirs.info) {
+			unsure("Some of it sounds different or isn't as loud. It can be another mix")
+		}
 		for i, p := range compared.Passages {
+			if tagGone {
+				break
+			}
 			if i == 3 {
 				unsure("They differ in more places")
 				break
 			}
-			at := clock(p.At)
+			at, atTheirs := clock(p.At), clock(p.At+compared.Offset)
 			switch {
 			case p.InTheirs:
-				v.drawbacks = append(v.drawbacks, "The new file may contain a tag at "+clock(p.At+compared.Offset))
-			case p.InYours && !c.untagged:
+				v.drawbacks = append(v.drawbacks, "The new file may contain a tag at "+atTheirs)
+			case p.GapInTheirs:
+				v.drawbacks = append(v.drawbacks, "Something is missing in the new file at "+atTheirs)
+			case p.InYours:
 				unsure("Yours may contain a tag at " + at)
-			case !p.InYours:
+			case p.GapInYours:
+				unsure("Something in the new file is missing in yours at " + at)
+			default:
 				unsure("They sound different at " + at)
 			}
 		}
@@ -144,20 +188,17 @@ func judge(c candidate, yours, theirs *audioFile, compared audio.Comparison) (v 
 		unsure("The sheet doesn't make clear that this is the same song")
 	}
 
-	tagExplained := c.untagged && len(inYours) == len(compared.Passages)
 	switch {
-	case len(v.reasons) == 0 && len(inYours) > 0 && len(inYours) == len(compared.Passages) && len(v.drawbacks) == 0 && compared.Sameness == audio.Same:
+	case len(v.reasons) == 0 && onlyTags && len(v.drawbacks) == 0:
 		v.certainty = models.UpgradeUncertain // The tag is the only difference.
 		v.reasons = []string{"The new file may be without a tag"}
+	case len(v.reasons) == 0 && quality == audio.QualityCopy:
+		return verdict{rejection: "It has a higher bitrate, but sounds exactly like yours."}
 	case len(v.reasons) == 0:
-		rejection := "It isn't better than yours."
-		if audio.JudgeQuality(yours.info, theirs.info) == audio.QualityFake {
-			rejection = "It has a higher bitrate, but doesn't sound better: it was probably made from a worse file."
-		}
-		return verdict{rejection: rejection}
+		return verdict{rejection: "It isn't better than yours."}
 	case len(v.drawbacks) > 0:
 		v.certainty = models.UpgradeTradeOff
-	case len(v.notes) > 0 || len(compared.Passages) > 0 && !tagExplained:
+	case len(v.notes) > 0:
 		v.certainty = models.UpgradeUncertain
 	default:
 		v.certainty = models.UpgradeConfirmed
@@ -169,6 +210,13 @@ func judge(c candidate, yours, theirs *audioFile, compared audio.Comparison) (v 
 		}
 	}
 	return v
+}
+
+// fitsSheet reports whether the new file is as long as the sheet says, and yours isn't.
+func (c candidate) fitsSheet(yours, theirs *audioFile) bool {
+	const margin = 2 // seconds
+	listed := float64(seconds(c.entry.song.Length))
+	return listed > 0 && math.Abs(theirs.secs-listed) <= margin && math.Abs(yours.secs-listed) > margin
 }
 
 func (c candidate) tagReason() []string {
@@ -220,6 +268,13 @@ func inSeconds(s float64) string {
 		return fmt.Sprintf("%d seconds", n)
 	}
 	return clock(s) + " minutes"
+}
+
+func aFewSeconds(s float64) string {
+	if s < 1.5 {
+		return "a second"
+	}
+	return inSeconds(s)
 }
 
 func clock(s float64) string {

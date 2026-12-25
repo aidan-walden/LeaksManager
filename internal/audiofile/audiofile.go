@@ -3,7 +3,6 @@ package audiofile
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"leaks-manager/internal/metadata"
+	"leaks-manager/internal/mp4box"
 )
 
 // ErrWebPage means that a host sent a page instead of the file.
@@ -27,9 +27,14 @@ type Format struct {
 	CanTag bool
 }
 
+type file interface {
+	io.ReadSeeker
+	io.ReaderAt
+}
+
 // sniff identifies a file by its content, because names and types from a host prove
 // nothing. It fails for anything that isn't a song.
-func sniff(f io.ReadSeeker) (Format, error) {
+func sniff(f file) (Format, error) {
 	head := make([]byte, 512)
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -81,47 +86,34 @@ func sniff(f io.ReadSeeker) (Format, error) {
 }
 
 // hasVideoTrack looks for a video handler in the MP4 file's index.
-func hasVideoTrack(f io.ReadSeeker) (bool, error) {
-	const maxIndex = 64 << 20
-	offset := int64(0)
-	for range 10_000 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return false, err
-		}
-		var header [16]byte
-		if _, err := io.ReadFull(f, header[:8]); err != nil {
-			break // the end of the file
-		}
-		size, headerSize := int64(binary.BigEndian.Uint32(header[:4])), int64(8)
-		if size == 1 {
-			if _, err := io.ReadFull(f, header[8:]); err != nil {
-				break
-			}
-			size, headerSize = int64(binary.BigEndian.Uint64(header[8:])), 16
-		}
-		if string(header[4:8]) == "moov" {
-			index, err := io.ReadAll(io.LimitReader(f, min(max(size-headerSize, 0), maxIndex)))
-			if err != nil {
-				return false, err
-			}
-			// A handler box is its name, 8 bytes of version and padding, then the type.
-			for rest := index; ; {
-				i := bytes.Index(rest, []byte("hdlr"))
-				if i < 0 || len(rest) < i+16 {
-					return false, nil
-				}
-				if string(rest[i+12:i+16]) == "vide" {
-					return true, nil
-				}
-				rest = rest[i+4:]
-			}
-		}
-		if size < headerSize || offset+size < offset {
-			break // the last box, or a broken one
-		}
-		offset += size
+func hasVideoTrack(f file) (bool, error) {
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return false, err
 	}
-	return false, errors.New("the file is a damaged MP4 file")
+	r := &mp4box.Reader{R: f, Size: size, Left: maxParts}
+	top, err := r.Find(mp4box.Box{End: size})
+	moov, ok := top["moov"]
+	if !ok {
+		return false, errors.Join(errors.New("the file is a damaged MP4 file"), err)
+	}
+	for offset := moov.Start; ; {
+		track, err := r.Next(offset, moov.End)
+		if err != nil {
+			return false, nil
+		}
+		offset = track.End
+		if track.Kind != "trak" {
+			continue
+		}
+		media, _ := r.Find(track)
+		inner, _ := r.Find(media["mdia"])
+		// A handler box is 8 bytes of version and padding, then the type.
+		var kind [4]byte
+		if _, err := f.ReadAt(kind[:], inner["hdlr"].Start+8); err == nil && string(kind[:]) == "vide" {
+			return true, nil
+		}
+	}
 }
 
 // Check makes sure that the file at path is a song that can be imported. It renames the
@@ -133,6 +125,11 @@ func Check(path string) (Format, string, error) {
 		return Format{}, path, err
 	}
 	format, err := sniff(f)
+	if info, statErr := f.Stat(); err == nil {
+		if err = statErr; err == nil {
+			err = checkParts(f, info.Size(), format.Ext)
+		}
+	}
 	if err := errors.Join(err, f.Close()); err != nil {
 		return format, path, err
 	}

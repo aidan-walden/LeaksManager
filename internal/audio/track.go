@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/cmplx"
 	"os"
 )
 
@@ -15,9 +16,9 @@ const (
 	// maxSeconds limits what a small file can unpack to.
 	maxSeconds = 20 * 60
 
-	spectrumSize  = 4096
-	spectrumStep  = 100 // Hz
-	spectrumBands = 24_000 / spectrumStep
+	trebleRate   = 8000
+	trebleCenter = 8000                // Hz
+	trebleLength = 6 * 60 * trebleRate // is enough to judge a song by
 )
 
 // ErrTooLong means that a file is longer than the app compares.
@@ -27,9 +28,12 @@ var ErrTooLong = fmt.Errorf("the file is longer than %d minutes", maxSeconds/60)
 type Track struct {
 	Rate    int
 	Seconds float64
-	low     []float32 // mono, at lowRate
-	// spectrum is the average power in steps of spectrumStep.
-	spectrum [spectrumBands]float64
+	// low is what both channels share, at lowRate, and side what they don't. side is empty for
+	// a file with one channel.
+	low, side []float32
+	treble    []complex64 // from 4 to 12 kHz, moved down to zero, at trebleRate
+	frames    []frame     // every frameTime
+	spectra   []float32   // of levelMeter
 }
 
 // Load decodes a whole file.
@@ -53,10 +57,11 @@ func Load(ctx context.Context, path string) (track *Track, err error) {
 		return nil, ErrUnsupported
 	}
 	track = &Track{Rate: format.SampleRate}
-	lowpass := newResampler(format.SampleRate)
-	spectrum := newSpectrum(format.SampleRate)
+	lowpass, sidepass := newResampler(format.SampleRate, lowRate), newResampler(format.SampleRate, lowRate)
+	treble := newTuner(format.SampleRate)
+	levels := newLevelMeter(format.SampleRate)
 	buf := make([]float32, 8192*format.Channels)
-	mono := make([]float32, 0, 8192)
+	mid, side := make([]float32, 8192), make([]float32, 8192)
 	frames := 0
 	for {
 		n, err := d.Read(buf)
@@ -72,30 +77,47 @@ func Load(ctx context.Context, path string) (track *Track, err error) {
 		if frames += n; frames > maxSeconds*format.SampleRate {
 			return nil, ErrTooLong
 		}
-		mono = mono[:0]
 		for i := range n {
-			sum := float32(0)
-			for _, v := range buf[i*format.Channels : (i+1)*format.Channels] {
-				sum += v
-			}
-			if v := float64(sum); math.IsNaN(v) || math.IsInf(v, 0) {
-				sum = 0
-			}
-			mono = append(mono, sum/float32(format.Channels))
+			mid[i], side[i] = split(buf[i*format.Channels : (i+1)*format.Channels])
 		}
-		track.low = lowpass.write(track.low, mono)
-		spectrum.write(mono)
+		track.low = lowpass.write(track.low, mid[:n])
+		if format.Channels > 1 {
+			track.side = sidepass.write(track.side, side[:n])
+		}
+		if len(track.treble) < trebleLength {
+			track.treble = treble.write(track.treble, mid[:n])
+		}
+		levels.write(mid[:n])
 	}
 	if frames < format.SampleRate {
 		return nil, errors.New("the file has less than a second of audio")
 	}
-	track.low = lowpass.write(track.low, make([]float32, lowpass.reach+1))
+	end := make([]float32, lowpass.reach+1)
+	track.low = lowpass.write(track.low, end)
+	if format.Channels > 1 {
+		track.side = sidepass.write(track.side, end)
+	}
 	track.Seconds = float64(frames) / float64(format.SampleRate)
-	track.spectrum = spectrum.average()
+	track.frames, track.spectra = levels.frames, levels.spectra
 	return track, nil
 }
 
-// resampler converts to lowRate, a piece at a time.
+// split returns the average of a sample's channels, and half the difference of the first two.
+func split(sample []float32) (mid, side float32) {
+	for _, v := range sample {
+		mid += v
+	}
+	mid /= float32(len(sample))
+	if len(sample) > 1 {
+		side = (sample[0] - sample[1]) / 2
+	}
+	if v := float64(mid + side); math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, 0
+	}
+	return mid, side
+}
+
+// resampler converts to a lower rate, a piece at a time.
 type resampler struct {
 	step   float64 // input samples per output sample
 	reach  int     // input samples on each side
@@ -106,9 +128,9 @@ type resampler struct {
 
 const kernelSteps = 64 // per input sample
 
-func newResampler(rate int) *resampler {
+func newResampler(rate, to int) *resampler {
 	const zeros = 10
-	step := float64(rate) / lowRate
+	step := float64(rate) / float64(to)
 	cutoff := 0.46 * min(1, 1/step) // of the input rate
 	r := &resampler{step: step, reach: int(math.Ceil(zeros / (2 * cutoff)))}
 	r.kernel = make([]float32, (r.reach+1)*kernelSteps+1)
@@ -150,56 +172,29 @@ func (r *resampler) write(out, in []float32) []float32 {
 	return out
 }
 
-// spectrumMeter averages the power of windows spread over the whole song.
-type spectrumMeter struct {
-	rate    int
-	buf     []float32
-	skip    int
-	fft     *fft
-	work    []complex128
-	power   [spectrumSize / 2]float64
-	windows int
+// tuner picks out the treble, as a radio does with a station.
+type tuner struct {
+	re, im      *resampler
+	turn, step  complex128
+	cos, sin    []float32
+	outRe, outI []float32
 }
 
-func newSpectrum(rate int) *spectrumMeter {
-	return &spectrumMeter{rate: rate, fft: newFFT(spectrumSize), work: make([]complex128, spectrumSize)}
+func newTuner(rate int) *tuner {
+	return &tuner{re: newResampler(rate, trebleRate), im: newResampler(rate, trebleRate), turn: 1,
+		step: cmplx.Rect(1, -2*math.Pi*trebleCenter/float64(rate))}
 }
 
-func (s *spectrumMeter) write(in []float32) {
-	for len(in) > 0 {
-		if s.skip > 0 {
-			n := min(s.skip, len(in))
-			s.skip, in = s.skip-n, in[n:]
-			continue
-		}
-		n := min(spectrumSize-len(s.buf), len(in))
-		s.buf, in = append(s.buf, in[:n]...), in[n:]
-		if len(s.buf) < spectrumSize {
-			return
-		}
-		for i, v := range s.buf {
-			s.work[i] = complex(float64(v)*s.fft.window[i], 0)
-		}
-		s.fft.transform(s.work)
-		for i := range s.power {
-			re, im := real(s.work[i]), imag(s.work[i])
-			s.power[i] += re*re + im*im
-		}
-		s.windows++
-		s.buf, s.skip = s.buf[:0], s.rate/5
+func (t *tuner) write(out []complex64, in []float32) []complex64 {
+	t.cos, t.sin = t.cos[:0], t.sin[:0]
+	for _, v := range in {
+		t.cos, t.sin = append(t.cos, v*float32(real(t.turn))), append(t.sin, v*float32(imag(t.turn)))
+		t.turn *= t.step
 	}
-}
-
-func (s *spectrumMeter) average() (bands [spectrumBands]float64) {
-	var counts [spectrumBands]float64
-	for i, p := range s.power {
-		if band := i * s.rate / spectrumSize / spectrumStep; band < spectrumBands {
-			bands[band] += p
-			counts[band]++
-		}
+	t.turn /= complex(cmplx.Abs(t.turn), 0)
+	t.outRe, t.outI = t.re.write(t.outRe[:0], t.cos), t.im.write(t.outI[:0], t.sin)
+	for i := range t.outRe {
+		out = append(out, complex(t.outRe[i], t.outI[i]))
 	}
-	for i := range bands {
-		bands[i] /= max(counts[i]*float64(s.windows), 1)
-	}
-	return bands
+	return out
 }

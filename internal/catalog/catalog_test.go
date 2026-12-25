@@ -858,7 +858,7 @@ func TestRefusedDownloads(t *testing.T) {
 			return append(append(b, kind...), content...)
 		}
 		hdlr := box("hdlr", append(make([]byte, 8), handler...))
-		return slices.Concat(box("ftyp", []byte("isom0000")), box("free", make([]byte, 40)), box("moov", box("trak", hdlr)))
+		return slices.Concat(box("ftyp", []byte("isom0000")), box("free", make([]byte, 40)), box("moov", box("trak", box("mdia", hdlr))))
 	}
 	for name, c := range map[string]struct {
 		reply reply

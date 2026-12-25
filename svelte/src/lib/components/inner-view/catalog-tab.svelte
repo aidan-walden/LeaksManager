@@ -64,6 +64,16 @@
 	</div>
 {/snippet}
 
+{#snippet openUpgrades()}
+	<Button variant="outline" onclick={() => (upgrades.isOpen = true)}>
+		<ArrowUpIcon />
+		Upgrades
+		{#if upgrades.list && upgrades.list.upgrades.length > 0}
+			<Badge variant="secondary">{upgrades.list.upgrades.length.toLocaleString('en')}</Badge>
+		{/if}
+	</Button>
+{/snippet}
+
 {#if catalog.downloads.length > 0}
 	<DownloadsCard {catalog} />
 {/if}
@@ -71,8 +81,11 @@
 {#if catalog.sources === null}
 	{@render skeleton()}
 {:else if upgrades.isOpen}
-	<UpgradesView {upgrades} {defaultThumbnail} />
+	<UpgradesView {upgrades} hasSheets={catalog.sources.length > 0} {defaultThumbnail} />
 {:else if !source || !tab}
+	{#if upgrades.hasLeftovers}
+		<div class="flex justify-end">{@render openUpgrades()}</div>
+	{/if}
 	{@render message(
 		'Browse new music from a Google Sheet',
 		'Add the link of a tracker to see its albums and songs here, and download them straight into your library.',
@@ -118,13 +131,7 @@
 			<span class="text-xs text-muted-foreground">Updated {formatAge(tab.fetchedAt)}</span>
 		{/if}
 		<div class="ml-auto flex items-center gap-2">
-			<Button variant="outline" onclick={() => (upgrades.isOpen = true)}>
-				<ArrowUpIcon />
-				Upgrades
-				{#if upgrades.list && upgrades.list.upgrades.length > 0}
-					<Badge variant="secondary">{upgrades.list.upgrades.length.toLocaleString('en')}</Badge>
-				{/if}
-			</Button>
+			{@render openUpgrades()}
 			<Button variant="outline" onclick={() => (dialog = 'add')}>Add a sheet</Button>
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger>

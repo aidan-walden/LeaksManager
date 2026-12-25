@@ -14,13 +14,16 @@ CREATE TABLE song_upgrades (
     fingerprint TEXT NOT NULL,
     -- offer:    the user can take it
     -- rejected: it isn't better, or it is another recording
-    -- failed:   it couldn't be checked, and the next check tries again
+    -- skipped:  it wasn't checked, because the song has an offer
+    -- failed:   the host had a problem, and the next check tries again
+    -- dead:     the link or its file is broken. A check tries again after some days.
     -- applied:  the song has this file now, or had it before the user undid that
     state TEXT NOT NULL,
     dismissed INTEGER NOT NULL DEFAULT 0,
     -- The downloaded file, or NULL if only a browser can get it.
     file TEXT,
     data TEXT NOT NULL, -- models.Upgrade as JSON
+    checked_at INTEGER NOT NULL,
     UNIQUE (song_id, url)
 );
 

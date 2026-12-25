@@ -16,6 +16,9 @@ type UpgradesOptions = {
 // An upgrade needs a file. Without one the user has to get it in the browser first.
 export const canApply = (upgrade: Upgrade) => upgrade.theirs.path !== null;
 
+// Go refuses an offer that has changed since the user saw it.
+const asSeen = ({ id, revision }: Upgrade) => ({ id, revision });
+
 // Holds the better versions that the sheets have for the user's songs. The check for them
 // runs in Go, whatever is on screen.
 export class UpgradesController {
@@ -30,6 +33,13 @@ export class UpgradesController {
 		this.list?.upgrades.filter(({ certainty }) => certainty === 'confirmed') ?? []
 	);
 	chosen = $derived(this.list?.upgrades.filter(({ id }) => this.selected.has(id)) ?? []);
+	// What the user can still do here after removing the last sheet.
+	hasLeftovers = $derived(
+		this.list !== null &&
+			(this.list.upgrades.length > 0 ||
+				this.list.replaced.songs.length > 0 ||
+				this.list.replaced.files > 0)
+	);
 	isChecking = $derived(this.check !== null && this.check.state !== 'idle');
 
 	#ipcActions: IpcActions;
@@ -45,9 +55,14 @@ export class UpgradesController {
 		const list = await this.#ipcActions.getUpgrades();
 		// A slower answer can have an older list.
 		if (this.list && list.check.changes < this.list.check.changes) return;
+		// An offer that changed isn't the one that the user selected.
+		const revisions = new Map(
+			list.upgrades.map(({ id, revision }: Upgrade) => [id, revision] as const)
+		);
+		for (const { id, revision } of this.list?.upgrades ?? []) {
+			if (revisions.get(id) !== revision) this.selected.delete(id);
+		}
 		this.list = list;
-		const ids = new Set(list.upgrades.map((upgrade: Upgrade) => upgrade.id));
-		for (const id of this.selected) if (!ids.has(id)) this.selected.delete(id);
 		this.updateCheck(list.check);
 	}
 
@@ -74,9 +89,7 @@ export class UpgradesController {
 
 	apply(upgrades: Upgrade[]) {
 		return this.#change(async () => {
-			const { applied, failures } = await this.#ipcActions.applyUpgrades(
-				upgrades.map(({ id }) => id)
-			);
+			const { applied, failures } = await this.#ipcActions.applyUpgrades(upgrades.map(asSeen));
 			if (applied > 0) toast.success(`Upgraded ${plural(applied, 'song')}`);
 			if (failures.length > 0) {
 				toast.error(`${plural(failures.length, 'song')} couldn't be upgraded`, {
@@ -90,7 +103,7 @@ export class UpgradesController {
 	}
 
 	dismiss(upgrade: Upgrade) {
-		return this.#change(() => this.#ipcActions.dismissUpgrades([upgrade.id]));
+		return this.#change(() => this.#ipcActions.dismissUpgrades([asSeen(upgrade)]));
 	}
 
 	useFile(upgrade: Upgrade, file: File) {

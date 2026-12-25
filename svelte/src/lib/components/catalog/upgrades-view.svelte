@@ -10,8 +10,11 @@
 	import type { UpgradesController } from '$lib/features/upgrades/upgrades-controller.svelte';
 	import type { Upgrade } from '$lib/ipc';
 
-	let { upgrades, defaultThumbnail }: { upgrades: UpgradesController; defaultThumbnail: string } =
-		$props();
+	let {
+		upgrades,
+		hasSheets,
+		defaultThumbnail
+	}: { upgrades: UpgradesController; hasSheets: boolean; defaultThumbnail: string } = $props();
 
 	const ROWS = 50;
 
@@ -72,7 +75,9 @@
 	{:else}
 		<div class="flex items-center gap-4">
 			<p class="flex-1 text-muted-foreground">
-				{#if check?.finished}
+				{#if !hasSheets}
+					To look for upgrades, add a sheet to the catalog first.
+				{:else if check?.finished}
 					The check is done. {list.length === 0
 						? 'No song has a better version in your sheets.'
 						: ''}
@@ -81,17 +86,19 @@
 					or end, or no tag. An upgrade only changes a song's audio.
 				{/if}
 			</p>
-			<Button
-				variant={check?.finished || list.length > 0 ? 'outline' : 'default'}
-				onclick={upgrades.start}
-			>
-				{check?.finished || list.length > 0 ? 'Check again' : 'Check for upgrades'}
-			</Button>
+			{#if hasSheets}
+				<Button
+					variant={check?.finished || list.length > 0 ? 'outline' : 'default'}
+					onclick={upgrades.start}
+				>
+					{check?.finished || list.length > 0 ? 'Check again' : 'Check for upgrades'}
+				</Button>
+			{/if}
 		</div>
 	{/if}
 	{#if check && check.failed > 0}
 		<p class="text-xs text-muted-foreground">
-			{plural(check.failed, 'file')} couldn't be checked. The next check tries again.
+			{plural(check.failed, 'file')} couldn't be checked. A later check tries again.
 		</p>
 	{/if}
 	{#each check?.problems ?? [] as problem (problem)}

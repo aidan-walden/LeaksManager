@@ -11,6 +11,7 @@ const upgrade = (id: number, more: Partial<Upgrade> = {}) =>
 	({
 		id,
 		songId: id,
+		revision: 'a',
 		title: `Song ${id}`,
 		certainty: 'confirmed',
 		reasons: [],
@@ -85,11 +86,35 @@ describe('UpgradesController', () => {
 		expect([...upgrades.selected]).toEqual([2]);
 	});
 
+	it('forgets a selected offer that is another one now', async () => {
+		ipc.getUpgrades.mockResolvedValue(list(check(1, 1), upgrade(1), upgrade(2)));
+		await upgrades.load();
+		upgrades.toggle(1, true);
+		upgrades.toggle(2, true);
+		ipc.getUpgrades.mockResolvedValue(
+			list(check(2, 2), upgrade(1, { revision: 'b', certainty: 'tradeoff' }), upgrade(2))
+		);
+		await upgrades.load();
+		expect([...upgrades.selected]).toEqual([2]);
+	});
+
+	it('has something to do as long as there are offers or old files', async () => {
+		ipc.getUpgrades.mockResolvedValue(list(check(1, 1)));
+		await upgrades.load();
+		expect(upgrades.hasLeftovers).toBe(false);
+		ipc.getUpgrades.mockResolvedValue({ ...list(check(2, 2)), replaced: { songs: [], files: 1 } });
+		await upgrades.load();
+		expect(upgrades.hasLeftovers).toBe(true);
+	});
+
 	it('applies, reports what failed, and refreshes the library', async () => {
 		ipc.getUpgrades.mockResolvedValue(list(check(1, 1)));
 		ipc.applyUpgrades.mockResolvedValue({ applied: 1, failures: [{ title: 'B', error: 'gone' }] });
 		await upgrades.apply([upgrade(1), upgrade(2)]);
-		expect(ipc.applyUpgrades).toHaveBeenCalledWith([1, 2]);
+		expect(ipc.applyUpgrades).toHaveBeenCalledWith([
+			{ id: 1, revision: 'a' },
+			{ id: 2, revision: 'a' }
+		]);
 		expect(toasts.success).toHaveBeenCalledWith('Upgraded 1 song');
 		expect(toasts.error.mock.calls[0][1].description).toBe('B: gone');
 		expect(onLibraryChange).toHaveBeenCalledTimes(1);

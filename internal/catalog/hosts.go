@@ -112,18 +112,26 @@ func resolveImgurGG(ctx context.Context, c *Catalog, id string) (string, error) 
 
 var errLimited = errors.New("the host is limiting downloads right now; try again in a few minutes")
 
+// errGone is for a link that will probably never work again.
+var errGone = errors.New("the file no longer exists on the host")
+
+// statusError is for a host that has a problem itself.
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("the host answered with status %d", int(e)) }
+
 func checkStatus(res *http.Response) error {
 	switch {
 	case res.StatusCode == http.StatusOK:
 		return nil
 	case res.StatusCode == http.StatusNotFound, res.StatusCode == http.StatusGone:
-		return errors.New("the file no longer exists on the host")
+		return errGone
 	case res.StatusCode == http.StatusUnauthorized, res.StatusCode == http.StatusForbidden:
 		return errNeedsBrowser
 	case res.StatusCode == http.StatusTooManyRequests:
 		return errLimited
 	}
-	return fmt.Errorf("the host answered with status %d", res.StatusCode)
+	return statusError(res.StatusCode)
 }
 
 // download saves a link's file to dst and returns the name that the host gives it.

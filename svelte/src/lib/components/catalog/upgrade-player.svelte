@@ -25,6 +25,8 @@
 	let durations = $state<Record<Side, number>>({ yours: 0, theirs: 0 });
 	let problems = $state<Partial<Record<Side, boolean>>>({});
 	let urls = $state.raw<Partial<Record<Side, string>>>({});
+	// Where to go on in the current file once it is loaded.
+	let waiting = $state.raw<{ at: number; play: boolean } | null>(null);
 	const players: Partial<Record<Side, HTMLAudioElement>> = $state({});
 
 	const names: Record<Side, string> = { yours: 'Yours', theirs: 'New' };
@@ -62,20 +64,36 @@
 	// Goes on in the other file, at the same moment of the song.
 	function switchTo(next: Side) {
 		if (next === side) return;
-		const [from, to] = [players[side], players[next]];
-		const wasPlaying = playing;
-		const target = (from?.currentTime ?? 0) + (next === 'theirs' ? offset : -offset);
+		const from = players[side];
+		const { at, play } = waiting ?? { at: from?.currentTime ?? 0, play: playing };
 		from?.pause();
+		playing = false;
 		side = next;
-		seek(target);
-		if (wasPlaying) void to?.play().catch(() => (problems[next] = true));
+		goTo(at + (next === 'theirs' ? offset : -offset), play);
+	}
+
+	function goTo(at: number, play: boolean) {
+		const player = players[side];
+		if (!player || !durations[side]) {
+			waiting = { at, play };
+			time = Math.max(at, 0);
+			return;
+		}
+		waiting = null;
+		seek(at);
+		if (play) void player.play().catch(() => (problems[side] = true));
 	}
 
 	function seek(seconds: number) {
 		const player = players[side];
-		if (!player) return;
-		time = Math.min(Math.max(seconds, 0), durations[side] || 0);
+		if (!player || !durations[side]) return;
+		time = Math.min(Math.max(seconds, 0), durations[side]);
 		player.currentTime = time;
+	}
+
+	function loaded(name: Side, duration: number) {
+		durations[name] = duration;
+		if (name === side && waiting) goTo(waiting.at, waiting.play);
 	}
 </script>
 
@@ -85,8 +103,9 @@
 			bind:this={players[name]}
 			src={urls[name]}
 			preload="auto"
-			onloadedmetadata={({ currentTarget }) => (durations[name] = currentTarget.duration)}
-			ontimeupdate={({ currentTarget }) => name === side && (time = currentTarget.currentTime)}
+			onloadedmetadata={({ currentTarget }) => loaded(name, currentTarget.duration)}
+			ontimeupdate={({ currentTarget }) =>
+				name === side && !waiting && (time = currentTarget.currentTime)}
 			onplay={() => name === side && (playing = true)}
 			onpause={() => name === side && (playing = false)}
 			onerror={() => urls[name] && (problems[name] = true)}
@@ -95,7 +114,7 @@
 	<Button
 		size="icon"
 		class="size-8"
-		disabled={!urls[side] || problems[side]}
+		disabled={!durations[side] || problems[side]}
 		aria-label={playing ? 'Pause' : 'Play'}
 		onclick={toggle}
 	>
@@ -124,14 +143,15 @@
 			class="flex-1 accent-primary"
 			min="0"
 			max={durations[side] || 1}
+			disabled={!durations[side]}
 			step="0.1"
-			value={time}
+			value={durations[side] ? time : 0}
 			aria-label="Position"
 			aria-valuetext={formatTime(time)}
 			oninput={({ currentTarget }) => seek(currentTarget.valueAsNumber)}
 		/>
 		<span class="w-24 text-right text-xs text-muted-foreground tabular-nums">
-			{formatTime(time)} / {formatTime(durations[side])}
+			{durations[side] ? `${formatTime(time)} / ${formatTime(durations[side])}` : 'Loading…'}
 		</span>
 	{/if}
 </div>

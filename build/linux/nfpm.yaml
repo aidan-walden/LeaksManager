@@ -14,6 +14,8 @@ contents:
     dst: /usr/bin/leaks-manager
   - src: ./LICENSE
     dst: /usr/share/licenses/leaks-manager/LICENSE
+  - src: ./THIRD_PARTY_NOTICES.md
+    dst: /usr/share/licenses/leaks-manager/THIRD_PARTY_NOTICES.md
   - src: ./build/linux/leaks-manager.desktop
     dst: /usr/share/applications/leaks-manager.desktop
   - src: ./build/linux/icons/16x16.png

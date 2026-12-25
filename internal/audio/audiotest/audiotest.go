@@ -54,6 +54,17 @@ func Beat(seed uint64, seconds float64) []float32 {
 	return out
 }
 
+// Bass returns the low notes of a song, below 100 Hz.
+func Bass(seed uint64, seconds float64) []float32 {
+	rng := rand.New(rand.NewPCG(seed, 3))
+	out := make([]float32, int(seconds*Rate))
+	for at := 0.0; at < seconds; at += 0.7 {
+		pitch := 45 + 40*rng.Float64()
+		add(out, int(at*Rate), 0.65, 0.4, 2, func(t float64) float64 { return sine(pitch*t) * min(1, 50*t, 20*(0.65-t)) })
+	}
+	return out
+}
+
 // Voice returns something like singing, to put over a beat. Another seed is another take.
 func Voice(seed uint64, seconds float64) []float32 {
 	rng := rand.New(rand.NewPCG(seed, 2))
@@ -89,6 +100,15 @@ func Mix(a, b []float32, from float64) []float32 {
 		if at := int(from*Rate) + i; at < len(out) {
 			out[at] += v
 		}
+	}
+	return out
+}
+
+// Scale makes a song louder or quieter.
+func Scale(a []float32, factor float32) []float32 {
+	out := make([]float32, len(a))
+	for i, v := range a {
+		out[i] = v * factor
 	}
 	return out
 }
@@ -138,20 +158,77 @@ func Dull(a []float32, hz float64) []float32 {
 	return out
 }
 
+// Hats returns a hi-hat for a beat.
+func Hats(seed uint64, seconds float64) []float32 {
+	rng := rand.New(rand.NewPCG(seed, 4))
+	noise := make([]float32, int(seconds*Rate))
+	for i := range noise {
+		noise[i] = 2*rng.Float32() - 1
+	}
+	low := Dull(noise, 6000)
+	out := make([]float32, len(noise))
+	for at := 0.0; at < seconds; at += 0.175 {
+		start := int(at * Rate)
+		add(out, start, 0.06, 0.3, 40, func(t float64) float64 {
+			i := min(start+int(t*Rate), len(noise)-1)
+			return float64(noise[i] - low[i])
+		})
+	}
+	return out
+}
+
+// Echo adds a room to a song.
+func Echo(a []float32) []float32 {
+	rng := rand.New(rand.NewPCG(1, 5))
+	out := append([]float32(nil), a...)
+	for range 40 {
+		delay := 0.02 + 0.4*rng.Float64()
+		out = Mix(out, Scale(a, float32((rng.Float64()-0.5)*math.Exp(-4*delay))), delay)
+	}
+	return out
+}
+
+// Clip cuts off what is too loud for a file, at the volume that WAV writes.
+func Clip(a []float32, volume float32) []float32 {
+	out := Scale(a, volume)
+	for i, v := range out {
+		out[i] = max(-1/loudest, min(v, 1/loudest))
+	}
+	return out
+}
+
+// loudest is how much WAV turns songs down, so that most of them aren't clipped.
+const loudest = 0.6
+
 // WAV writes a song to a new file in dir and returns its path.
 func WAV(t testing.TB, dir, name string, song []float32) string {
 	t.Helper()
-	data := make([]byte, 44+2*len(song))
+	return write(t, dir, name, song)
+}
+
+// StereoWAV is WAV for a song with two channels.
+func StereoWAV(t testing.TB, dir, name string, left, right []float32) string {
+	t.Helper()
+	return write(t, dir, name, left, right)
+}
+
+func write(t testing.TB, dir, name string, channels ...[]float32) string {
+	t.Helper()
+	n, length := uint32(len(channels)), len(channels[0])
+	size := 2 * len(channels) * length
+	data := make([]byte, 44+size)
 	copy(data, "RIFF")
 	binary.LittleEndian.PutUint32(data[4:], uint32(len(data)-8))
 	copy(data[8:], "WAVEfmt ")
-	for i, v := range []uint32{16, 1 | 1<<16, Rate, Rate * 2, 2 | 16<<16} {
+	for i, v := range []uint32{16, 1 | n<<16, Rate, Rate * 2 * n, 2*n | 16<<16} {
 		binary.LittleEndian.PutUint32(data[16+4*i:], v)
 	}
 	copy(data[36:], "data")
-	binary.LittleEndian.PutUint32(data[40:], uint32(2*len(song)))
-	for i, v := range song {
-		binary.LittleEndian.PutUint16(data[44+2*i:], uint16(int16(max(-1, min(v*0.6, 1))*32767)))
+	binary.LittleEndian.PutUint32(data[40:], uint32(size))
+	for c, song := range channels {
+		for i, v := range song {
+			binary.LittleEndian.PutUint16(data[44+2*(i*len(channels)+c):], uint16(int16(max(-1, min(v*loudest, 1))*32767)))
+		}
 	}
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
