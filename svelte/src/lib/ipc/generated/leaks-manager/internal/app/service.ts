@@ -135,6 +135,14 @@ export function UploadAndExtractMetadata(files: $models.StagedUpload[] | null, a
     return $Call.ByID(2881439002, files, albumID);
 }
 
+/**
+ * UseAppleSecurityKey waits until the user inserts and touches the security key. Pass a PIN
+ * only after a result that asks for it. CancelAppleSignIn stops the wait.
+ */
+export function UseAppleSecurityKey(loginID: string, pin: string): $CancellablePromise<models$0.AppleKeyResult> {
+    return $Call.ByID(1866602654, loginID, pin);
+}
+
 export function WriteAlbumMetadata(albumID: number): $CancellablePromise<models$0.BatchResult> {
     return $Call.ByID(4162002667, albumID);
 }

@@ -50,7 +50,9 @@ JSON contract (`internal/models/models.go`): a nullable output is a pointer with
 - `internal/library/` is the domain logic. `query.go` has the shared query helpers.
 - `internal/metadata/` reads and writes tags with TagLib (WASM, no CGO). A zero field in `Tags` leaves the file's tag alone.
 - `internal/applemusic/` drives the Music app via `osascript`. Titles and paths are untrusted: pass them as `argv`, never inside the script.
-- `internal/icloud/` signs in to Apple and uploads to the iCloud Music Library through the unofficial `amcore-hiro-go` SDK. It works on every platform. Never log a sign-in's arguments.
+- `internal/icloud/` signs in to Apple and uploads to the iCloud Music Library through the unofficial `amcore-hiro-go` SDK. It works on every platform. Never log a sign-in's arguments. `signin.go` asks `grandslam` first whether the account has security keys, because the SDK's sign-in only knows codes.
+- `internal/grandslam/` signs in to Apple's GrandSlam service and trades a confirmed security key for a token that the SDK takes as the password. It links to one unexported SDK function; `TestProvisionOptionsMatchTheSDK` guards it when the SDK is updated. `grandslamtest` is a fake Apple for tests: never test with a real account.
+- `internal/securitykey/` gets a signature from a FIDO2 key, over USB or through `webauthn.dll` on Windows.
 - `internal/storage/` finds the data folder and guards upload paths. Any path from the renderer must go through `UploadsFilePath`.
 - `internal/db/` opens SQLite and runs migrations.
 

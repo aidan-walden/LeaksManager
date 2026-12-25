@@ -149,7 +149,17 @@ type AppleAccount struct {
 
 // AppleSignIn is the state of a sign-in after the password.
 type AppleSignIn struct {
-	LoginID *string `json:"loginId"` // null when done; otherwise Apple wants a code
+	LoginID     *string `json:"loginId"`     // null when done; otherwise Apple wants a second factor
+	SecurityKey bool    `json:"securityKey"` // The second factor is a security key, not a code.
+	KeyProblem  *string `json:"keyProblem"`  // why a code is asked for without knowing about security keys
+}
+
+// AppleKeyResult is the state of a sign-in after asking for the security key.
+type AppleKeyResult struct {
+	Done     bool `json:"done"`     // signed in
+	NeedsPIN bool `json:"needsPin"` // Ask for the PIN of the key and try again.
+	WrongPIN bool `json:"wrongPin"`
+	PINTries int  `json:"pinTries"` // how many are left if WrongPIN, or 0 if unknown
 }
 
 type Settings struct {
