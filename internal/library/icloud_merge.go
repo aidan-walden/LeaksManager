@@ -290,7 +290,7 @@ func (l *Library) UpdateFromICloud(ctx context.Context, account, trackID string)
 }
 
 // applyICloudEdits takes over the fields in theirs from tags. mine has the fields that the
-// user edited here. If it renamed the song's album, it returns the other songs in it.
+// user edited here. If it changed an album itself, it returns the other songs in it.
 //
 // Known limit: albums and artists are found by name without regard to case, so an edit in Apple
 // Music that only changes the case of one doesn't come down.
@@ -372,7 +372,8 @@ func applyICloudEdits(ctx context.Context, tx *sql.Tx, account string, local son
 // moveToICloudAlbum puts a song in an album, found or created by its name and artists. An
 // album that the user edited in Apple Music for all of its songs at once is changed itself, and
 // then moveToICloudAlbum returns the other songs in it. Otherwise it stays as it is, because
-// other songs are in it. edited has the fields that the user edited, for a song that was here.
+// other songs are in it. It also returns the other songs of an album that got something from
+// the song's earlier one. edited has the fields that the user edited, for a song that was here.
 func moveToICloudAlbum(ctx context.Context, tx *sql.Tx, account string, song models.SongReadable, name string, artistIDs []int64, edited fields) (renamed []int64, err error) {
 	var albumID *int64
 	name = strings.TrimSpace(name)
@@ -418,6 +419,12 @@ func moveToICloudAlbum(ctx context.Context, tx *sql.Tx, account string, song mod
 				return nil, err
 			}
 			album = &created
+		} else if song.Album != nil && song.Album.ID != album.ID {
+			// The other songs can have moved here before the user completed the earlier album, which
+			// is about to disappear.
+			if renamed, err = completeICloudAlbum(ctx, tx, album.ID, *song.Album, song.ID); err != nil {
+				return nil, err
+			}
 		}
 		albumID = &album.ID
 	}
@@ -426,7 +433,41 @@ func moveToICloudAlbum(ctx context.Context, tx *sql.Tx, account string, song mod
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM albums WHERE id = ? AND id IN (SELECT album_id FROM icloud_albums)
 		AND NOT EXISTS (SELECT 1 FROM songs WHERE album_id = albums.id)`, song.AlbumID)
-	return nil, err
+	return renamed, err
+}
+
+// completeICloudAlbum gives an album that the sync created what it lacks and from has, if lastSong
+// is the only one left in that. It returns the songs in the album if anything changed, which
+// isn't an edit of theirs. So the genre only comes along if they all have one.
+func completeICloudAlbum(ctx context.Context, tx *sql.Tx, albumID int64, from models.Album, lastSong int64) (songIDs []int64, err error) {
+	type song struct {
+		id     int64
+		synced bool
+	}
+	songs, err := queryAll(ctx, tx, func(s *song) []any { return []any{&s.id, &s.synced} },
+		`SELECT id, COALESCE(synced, 0) = 1 FROM songs WHERE album_id = ? ORDER BY id`, albumID)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := queryFirst(ctx, tx, idDest, `UPDATE albums SET year = COALESCE(year, ?2), artwork_path = COALESCE(artwork_path, ?3),
+			genre = COALESCE(genre, CASE WHEN NOT EXISTS (SELECT 1 FROM songs WHERE album_id = ?1 AND COALESCE(genre, '') = '') THEN ?4 END),
+			updated_at = ?5
+		WHERE id = ?1 AND id IN (SELECT album_id FROM icloud_albums) AND ?6 IN (SELECT album_id FROM icloud_albums)
+			AND NOT EXISTS (SELECT 1 FROM songs WHERE album_id = ?6 AND id != ?7) AND (year IS NULL AND ?2 IS NOT NULL
+			OR artwork_path IS NULL AND ?3 IS NOT NULL OR genre IS NULL AND ?4 IS NOT NULL)
+		RETURNING id`, albumID, from.Year, from.ArtworkPath, from.Genre, now(), from.ID, lastSong)
+	if err != nil || changed == nil {
+		return nil, err
+	}
+	for _, s := range songs {
+		if s.synced {
+			if err := markSynced(ctx, tx, s.id); err != nil {
+				return nil, err
+			}
+		}
+		songIDs = append(songIDs, s.id)
+	}
+	return songIDs, nil
 }
 
 // editedAsAWhole reports whether all songs of the song's album have the same new album name and
