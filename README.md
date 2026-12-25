@@ -88,3 +88,7 @@ Tags can be written to MP3, M4A, FLAC, and OGG files.
 
 1. Add `00000N_name.up.sql` and `00000N_name.down.sql` to `internal/db/migrations/`.
 2. Restart the app. The `.up.sql` files are embedded in the binary and applied at startup.
+
+## License
+
+Leaks Manager is free software under the [GNU Affero General Public License v3.0](LICENSE). It includes [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go), which has the same license.

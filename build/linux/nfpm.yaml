@@ -6,11 +6,14 @@ release: 1
 section: sound
 priority: optional
 maintainer: Leaks Manager
+license: AGPL-3.0-only
 description: Manage music leaks and their metadata
 
 contents:
   - src: ./bin/leaks-manager
     dst: /usr/bin/leaks-manager
+  - src: ./LICENSE
+    dst: /usr/share/licenses/leaks-manager/LICENSE
   - src: ./build/linux/leaks-manager.desktop
     dst: /usr/share/applications/leaks-manager.desktop
   - src: ./build/linux/icons/16x16.png

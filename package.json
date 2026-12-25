@@ -2,6 +2,7 @@
   "name": "leaks-manager",
   "version": "1.0.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "description": "Music/leak management desktop application",
   "packageManager": "pnpm@9.14.4",
   "scripts": {
