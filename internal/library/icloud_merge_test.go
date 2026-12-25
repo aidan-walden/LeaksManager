@@ -436,6 +436,33 @@ func TestAlbumEditedInAppleMusic(t *testing.T) {
 		equal(t, "unsynced", f.unsynced(), []int64{})
 	})
 
+	// A list that lacked the last song split the album, and the user completed its old half.
+	t.Run("an album completed after most songs left it", func(t *testing.T) {
+		f, tracks, ids, _ := setup(t)
+		f.exec(`UPDATE albums SET artwork_path = NULL, genre = NULL, year = NULL`)
+		for i := range tracks {
+			f.push(&tracks[i], ids[i])
+		}
+		for i := range tracks[:2] {
+			tracks[i].Tags.Album = "Renamed"
+			f.edit(tracks[i])
+		}
+		album := *f.readable(ids[2]).Album
+		f.exec(`UPDATE albums SET artwork_path = 'uploads/artwork/x.png', genre = 'Jazz', year = 1999 WHERE id = ?`, album.ID)
+		f.push(&tracks[2], ids[2])
+		tracks[2].Tags.Album = "Renamed"
+		f.edit(tracks[2])
+		for i, id := range ids {
+			got := f.readable(id).Album
+			equal(t, "artwork and year", []any{got.ArtworkPath, got.Year}, []any{ptr("uploads/artwork/x.png"), ptr(1999)})
+			equal(t, "artwork in the file", f.fileTags(id).Artwork != nil, true)
+			equal(t, "sent", f.push(&tracks[i], id), models.ICloudEdit{})
+		}
+		equal(t, "genre of a song without one", f.here(ids[0]).Genre, "")
+		equal(t, "unsynced", f.unsynced(), []int64{})
+		equal(t, "albums", albums(f), 1)
+	})
+
 	t.Run("to one with another genre", func(t *testing.T) {
 		f, tracks, ids, _ := setup(t)
 		other := f.album("Other", f.readable(ids[0]).Artists[0].ID)

@@ -31,16 +31,6 @@ var errFormat = errors.New("Apple Music doesn't accept this file's format")
 
 var errNoReader = errors.New("Apple Music can't be asked about single songs right now")
 
-// Refresh loads the list of tracks again.
-func (l *Library) Refresh(ctx context.Context) error {
-	tracks, _, err := l.cloud.ListTracks(ctx)
-	if err != nil {
-		return friendly(err)
-	}
-	l.tracks = tracks
-	return nil
-}
-
 func (l *Library) item(id string) *cloudlibrary.TrackItem {
 	if i := slices.IndexFunc(l.tracks, func(t cloudlibrary.TrackItem) bool { return id != "" && t.UniversalID == id }); i >= 0 {
 		return &l.tracks[i]

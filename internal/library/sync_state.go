@@ -96,7 +96,9 @@ func (l *Library) PrepareICloudPush(ctx context.Context, account string, songID 
 		push.ID, push.Known = link.trackID, true
 		if link.seen != nil {
 			edited := song.changed(*link.seen, link.base)
-			push.Edit = (edited | song.followers(edited, *link.seen)).edit(song.ICloudTags)
+			// A value that Apple has changed since is the user's now, even if the sync is off.
+			followers := song.followers(edited, *link.seen) &^ differences(link.tags, *link.seen)
+			push.Edit, push.MadeUp = (edited | followers).edit(song.ICloudTags), followers != 0
 		}
 		return nil
 	})

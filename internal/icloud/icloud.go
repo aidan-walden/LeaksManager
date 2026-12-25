@@ -56,7 +56,7 @@ type Song struct {
 type Library struct {
 	account string
 	cloud   Cloud
-	tracks  []cloudlibrary.TrackItem // as of the start of the sync
+	tracks  []cloudlibrary.TrackItem // as of the last Refresh
 	reader  Reader                   // only for replacing tracks
 }
 
@@ -69,10 +69,20 @@ func OpenLibrary(ctx context.Context, account string, cloud Cloud) (*Library, er
 	return &Library{account: account, cloud: cloud, tracks: tracks}, nil
 }
 
+// Refresh loads the list of tracks again.
+func (l *Library) Refresh(ctx context.Context) error {
+	tracks, _, err := l.cloud.ListTracks(ctx)
+	if err != nil {
+		return friendly(err)
+	}
+	l.tracks = tracks
+	return nil
+}
+
 // Account is Account.Key for the account that this library belongs to.
 func (l *Library) Account() string { return l.account }
 
-// Tracks returns the tracks that have an ID, as of the start of the sync.
+// Tracks returns the tracks that have an ID, as of the last Refresh.
 func (l *Library) Tracks() []models.ICloudTrack {
 	return ToChanges(cloudlibrary.TrackDelta{Tracks: l.tracks}).Tracks
 }

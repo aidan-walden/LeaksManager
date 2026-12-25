@@ -40,7 +40,6 @@ type Replacements interface {
 
 // Replacer is what a replacement needs from *icloud.Library.
 type Replacer interface {
-	Refresh(ctx context.Context) error
 	Track(id string) *models.ICloudTrack
 	Uploaded(cloudID uint32) *models.ICloudTrack
 	WithTitle(title string) []models.ICloudTrack

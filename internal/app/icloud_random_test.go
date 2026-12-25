@@ -564,6 +564,9 @@ func (r *randomRun) shown() map[int64]shownSong {
 
 func credit(s string) string { return strings.ReplaceAll(s, " & ", ", ") }
 
+// lost doesn't mind a value that an album got from another one that it took over.
+func lost[T comparable](got, want *T) bool { return want != nil && (got == nil || *got != *want) }
+
 func isSingle(album string) bool { return strings.HasSuffix(album, " - Single") }
 
 // settle syncs without failures, and checks that nothing is lost, doubled or different.
@@ -616,7 +619,7 @@ func (r *randomRun) settle() (problems []string) {
 				problem("%s of song %d: %s", field.name, id, p)
 			}
 		}
-		if want, ok := r.albums[id]; ok && song.Album != nil && (digits(deref(song.Album.Year)) != digits(deref(want.Year)) || deref(song.Album.ArtworkPath) != deref(want.ArtworkPath)) {
+		if want, ok := r.albums[id]; ok && song.Album != nil && (lost(song.Album.Year, want.Year) || lost(song.Album.ArtworkPath, want.ArtworkPath)) {
 			problem("album of song %d: %+v lost the year or the artwork of %+v", id, *song.Album, want)
 		}
 	}

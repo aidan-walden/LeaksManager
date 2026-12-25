@@ -482,6 +482,48 @@ func TestAnEditDuringAPushIsPushedLater(t *testing.T) {
 	check(t, "songs", len(a.songs()), 2)
 }
 
+// The name of a song without an album is also in its single's name. The user can give the song
+// an album in Apple Music while the push is busy with the other songs.
+func TestAPushDoesNotReplaceAnAlbumWithAMadeUpOne(t *testing.T) {
+	for _, singles := range []bool{true, false} {
+		for _, syncToApp := range []bool{true, false} {
+			t.Run(fmt.Sprint("singles ", singles, ", sync to the app ", syncToApp), func(t *testing.T) {
+				apple := newFakeApple("a")
+				a := newSyncedApp(t, apple)
+				makeSingles := func(on bool) {
+					if _, err := a.UpdateSettings(t.Context(), models.UpdateSettingsInput{AutomaticallyMakeSingles: &on}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				makeSingles(true)
+				a.addSong("One")
+				a.addSong("Two")
+				a.push()
+				makeSingles(singles)
+				a.rename("One", "One b")
+				a.rename("Two", "Two b")
+				if !syncToApp {
+					if err := a.lib.EnableICloudSync(t.Context(), "a", false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				two := *a.song("Two b").ICloudID
+				apple.onWrite = func() { apple.edit(two, func(t *cloudlibrary.TrackItem) { t.Album = "Real album" }) }
+				if _, err := a.SyncSongsToAppleMusic(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				check(t, "album there", apple.track(two).Album, "Real album")
+				check(t, "title there", apple.track(two).Title, "Two b")
+				want := ""
+				if singles {
+					want = "One b - Single"
+				}
+				check(t, "album of the other song", apple.track(*a.song("One b").ICloudID).Album, want)
+			})
+		}
+	}
+}
+
 func TestAFailedListStopsThePush(t *testing.T) {
 	apple := newFakeApple("a")
 	apple.add(cloudlibrary.TrackItem{Title: "Song", Artist: "Artist"})
