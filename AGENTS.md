@@ -37,6 +37,8 @@ The renderer calls methods on `Service` in `internal/app/service.go` through gen
 
 To add a method: add it to `Service`, regenerate the bindings, then add it to `ipc-actions.svelte.ts`.
 
+A form sends only the fields that the user changed (`changedFields`), because the sync from iCloud can change the others while it is open. In `UpdateSongInput` and `UpdateAlbumInput`, an omitted field stays as it is, and a blank or 0 clears it.
+
 JSON contract (`internal/models/models.go`): a nullable output is a pointer without `omitempty`, so it arrives as `null`. Output slices are never nil. Optional inputs are pointers with `omitempty`.
 
 **Files don't travel in method calls.** Wails rejects calls over 64 MiB. `internal/app/assets.go` routes these paths:
@@ -89,16 +91,20 @@ The checkbox in Settings → Apple Music brings the user's uploads from iCloud d
 
 - **It only reads from iCloud.** `icloud.Remote` has no method that changes anything, and must not get one. It only downloads files that the user uploaded, without copy protection. Never use the SDK's key, licence or decryption functions. Never log or show a download link: whoever has it can download the file.
 - `icloud_tracks` has every track of the account and is also the queue, so `SaveICloudChanges` can store Apple's revision before the downloads are done.
-- **Both directions merge field by field** (`icloud_merge.go`), against two snapshots of the last moment that both sides agreed: `seen` is what Apple said, and `base` what the song said. An edit in Apple Music is a difference between `tags` (now) and `seen`, and an edit here is one between the song and `base`. Never compare the song with Apple's values, because the app writes some differently, such as credits. An edit here wins, and a snapshot only moves on for fields that are equal again.
-- A push first merges (`PrepareICloudPush`), then sends only the fields that changed here (`Song.Edit`). Without a `base`, nobody knows them, and everything is sent.
+- **Both directions merge field by field** (`icloud_merge.go`), against two snapshots of the last moment that both sides agreed: `seen` is what Apple said, and `base` what the song itself said. An edit in Apple Music is a difference between `tags` (now) and `seen`, and an edit here is one between the song and `base`. Never compare the song with Apple's values, because the app writes some differently, such as credits. An edit here wins, and a snapshot only moves on for fields that are equal again.
+- **`base` never has a made-up value.** `songValues.own` is what the user entered on the song or its album, and is blank where the app fills a gap (the album artist of a song without an album, the name of an automatic single). Only a change of `own` is an edit. A made-up value follows the value that it is made from (`followers`), if Apple's does too. A key that `base` lacks is unknown, and counts as an edit unless both sides are equal.
+- A push first merges (`PrepareICloudPush`), then sends only the fields that changed here (`Song.Edit`).
+- An upload is noted in `icloud_uploads` before it starts. If its answer is lost, `linkLostUploads` finds the track, in a push or in the sync, and nothing is uploaded or downloaded twice.
+- An album that the user renames in Apple Music for all of its songs at once is renamed here. Otherwise the song moves to a new album that takes over the genre, year and artwork. An album that this leaves empty is only deleted if the sync created it (`icloud_albums`).
 - `songs.change_count` goes up with every change that has to be pushed. Read it before a push and pass it on to mark the song as synced, or an edit made during the push is lost.
 - **`linkICloudTrack` is the only place that makes a song and a track one.** It sets the snapshots, `songs.icloud_id`, and replaces the song's earlier track.
 - `markSynced` comes last in a transaction, or the triggers undo it and the song is pushed again.
 - `presence` says whether Apple still has a track. A full list without it is only a suspicion, which `Lookup` has to confirm. If many are missing, nothing is removed or downloaded (`ManyMissingError`). A removed song's file goes to `removed/`.
-- A song that isn't the sync's own, or has unpushed edits, stays when its track is deleted. The track is then `gone`, and the song isn't pushed until the user asks for that (`UploadSongAgain`).
+- A song that isn't the sync's own, or has unpushed edits, stays when its track is deleted. The track is then `gone`, and the song isn't uploaded until the user asks for that (`UploadSongAgain`). The same goes for a song that was pushed before the sync was on and whose track nobody finds (`unsure`, then `gone`): it may be in another account.
 - One song that fails must not hold up the others: put it off with `DelayICloudTrack`. `icloud_unready` has the songs that Apple lists without an ID yet.
 - A trigger records songs that the user deletes here in `icloud_deleted`, so they never come back.
 - All state is per account. The two directions never run at once: a push calls `Pause`, which interrupts the sync.
+- After a change to the merge, run `TestRandomSync` with more seeds; its comment says how.
 - Go reports the status with the `icloud-sync` event. The renderer compares revisions, and doesn't refresh while a dialog or menu is open.
 
 ## Database & Migrations

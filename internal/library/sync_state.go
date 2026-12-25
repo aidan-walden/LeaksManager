@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"leaks-manager/internal/db"
@@ -10,13 +11,26 @@ import (
 )
 
 // toPush selects the songs that changed since the last Apple Music sync. A song that the user
-// deleted in Apple Music isn't one, whatever changes.
-const toPush = ` FROM songs WHERE synced = 0 AND NOT (` + deletedInAppleMusic + `)`
+// deleted in iCloud isn't uploaded there again, whatever changes. The Music app is another
+// matter: AppleScript looks for the song there by itself.
+//
+// Known limit: synced is one flag for all accounts, so an edit that was pushed to one account
+// doesn't reach another one until the song is edited again.
+func toPush(method models.AppleMusicMethod) string {
+	if method != models.UnofficialSDK {
+		return ` FROM songs WHERE synced = 0`
+	}
+	return ` FROM songs WHERE synced = 0 AND NOT (` + deletedInAppleMusic + `)`
+}
 
 // UnsyncedSongIDs lists the songs to push. Edits come before uploads, which can take so long
 // that what is known about the other tracks gets old.
 func (l *Library) UnsyncedSongIDs(ctx context.Context) ([]int64, error) {
-	return queryAll(ctx, l.db, idDest, `SELECT id`+toPush+` ORDER BY icloud_id IS NULL, id`)
+	settings, err := l.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return queryAll(ctx, l.db, idDest, `SELECT id`+toPush(settings.AppleMusicMethod)+` ORDER BY icloud_id IS NULL, id`)
 }
 
 // MarkSongSynced saves the song's ID in the Music app. The song stays unsynced if it changed
@@ -65,24 +79,33 @@ func (l *Library) PrepareICloudPush(ctx context.Context, account string, songID 
 			return err
 		}
 		push = models.ICloudPush{ID: song.iCloudID, Values: song.ICloudTags, ChangeCount: song.changeCount}
+		push.Base = *allFields.edit(song.own)
 		// The song's own ID can be from another account.
 		link, err := findICloudLink(ctx, tx, account, songID)
 		if err != nil || link == nil {
 			return err
 		}
 		push.ID, push.Known = link.trackID, true
-		if link.seen != nil && link.base != nil {
-			push.Edit = song.changed(*link.seen, *link.base).edit(song.ICloudTags)
+		if link.seen != nil {
+			edited := song.changed(*link.seen, link.base)
+			push.Edit = (edited | song.followers(edited, *link.seen)).edit(song.ICloudTags)
 		}
 		return nil
 	})
 	return push, err
 }
 
-// RefreshICloudTracks stores the list that a push starts with. Only the sync to the app adds
-// tracks and stores the revision, so it still gets all of this again.
+// RefreshICloudTracks stores the list that a push starts with, and finds the uploads in it
+// whose answer was lost. Apart from those, only the sync to the app adds tracks and stores the
+// revision, so it still gets all of this again.
 func (l *Library) RefreshICloudTracks(ctx context.Context, account string, tracks []models.ICloudTrack) error {
 	return db.InTx(ctx, l.db, func(tx *sql.Tx) error {
+		if err := forgetWrongAccounts(ctx, tx, account, tracks); err != nil {
+			return err
+		}
+		if err := linkLostUploads(ctx, tx, account, tracks); err != nil {
+			return err
+		}
 		known, err := queryAll(ctx, tx, func(id *string) []any { return []any{id} },
 			`SELECT track_id FROM icloud_tracks WHERE account = ?`, account)
 		if err != nil || len(known) == 0 {
@@ -113,6 +136,36 @@ func (l *Library) MissICloudSong(ctx context.Context, account, trackID string) e
 	return err
 }
 
+// StartICloudUpload notes what is about to be uploaded. If the answer gets lost, or the app is
+// closed before MarkSongUploaded, linkLostUploads finds the track by that. tracks is Apple's
+// list from before.
+func (l *Library) StartICloudUpload(ctx context.Context, account string, songID int64, push models.ICloudPush, tracks []models.ICloudTrack) error {
+	song, err := l.GetSongReadable(ctx, songID)
+	if err != nil || song == nil {
+		return err
+	}
+	upload := lostUpload{seen: push.Values, durationMS: deref(song.Duration) * 1000}
+	others := []string{}
+	for _, track := range tracks {
+		if upload.looksLike(track) {
+			others = append(others, track.ID)
+		}
+	}
+	var snapshots [3]string
+	for i, value := range []any{push.Values, push.Base, others} {
+		b, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		snapshots[i] = string(b)
+	}
+	// An earlier attempt with the same values stays: its track would now count as another song.
+	_, err = l.db.ExecContext(ctx, `INSERT INTO icloud_uploads (account, song_id, duration_ms, seen, base, others)
+		SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM icloud_uploads WHERE account = ?1 AND song_id = ?2 AND seen = ?4)`,
+		account, songID, int64(upload.durationMS), snapshots[0], snapshots[1], snapshots[2])
+	return err
+}
+
 // MarkSongUploaded stores a push that Apple accepted. track is what Apple has now. The values
 // that were sent become the ones that both sides agree on, not what the song says by now.
 func (l *Library) MarkSongUploaded(ctx context.Context, account string, songID int64, track models.ICloudTrack, push models.ICloudPush) error {
@@ -124,13 +177,13 @@ func (l *Library) MarkSongUploaded(ctx context.Context, account string, songID i
 			return err
 		}
 		switch {
-		case track.ID == "": // The upload couldn't be read back. The sync finds it by name.
+		case track.ID == "": // The upload couldn't be read back. linkLostUploads finds it.
 			_, err = tx.ExecContext(ctx, `UPDATE songs SET icloud_id = NULL WHERE id = ?`, songID)
 		case !exists: // The user deleted it in the meantime, so it must not come back.
 			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO icloud_deleted (track_id) VALUES (?)`, track.ID)
 			return err
 		case !known:
-			_, err = tx.ExecContext(ctx, `UPDATE songs SET icloud_id = ? WHERE id = ?`, track.ID, songID)
+			err = saveICloudID(ctx, tx, account, track.ID, songID)
 		default:
 			err = l.linkPushedTrack(ctx, tx, account, songID, track, push)
 		}
@@ -160,7 +213,16 @@ func (l *Library) linkPushedTrack(ctx context.Context, tx *sql.Tx, account strin
 			push.Edit.Apply(&seen)
 		}
 	}
-	return linkICloudTrack(ctx, tx, account, track.ID, songID, &seen, &push.Values)
+	return linkICloudTrack(ctx, tx, account, track.ID, songID, seen, push.Base)
+}
+
+// saveICloudID is for an account that the sync to the app never had anything to do with.
+func saveICloudID(ctx context.Context, tx *sql.Tx, account, trackID string, songID int64) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM icloud_uploads WHERE account = ? AND song_id = ?`, account, songID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE songs SET icloud_id = ? WHERE id = ?`, trackID, songID)
+	return err
 }
 
 // UploadSongAgain makes a song that was deleted in Apple Music one that never was there. The
@@ -181,11 +243,11 @@ func (l *Library) UploadSongAgain(ctx context.Context, songID int64) error {
 }
 
 // hasUnsyncedChanges is always false while Apple Music import is off.
-func (l *Library) hasUnsyncedChanges(ctx context.Context, importToAppleMusic bool) (bool, error) {
-	if !importToAppleMusic {
+func (l *Library) hasUnsyncedChanges(ctx context.Context, settings models.Settings) (bool, error) {
+	if !settings.ImportToAppleMusic {
 		return false, nil
 	}
 	var unsynced bool
-	err := l.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1`+toPush+`)`).Scan(&unsynced)
+	err := l.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1`+toPush(settings.AppleMusicMethod)+`)`).Scan(&unsynced)
 	return unsynced, err
 }

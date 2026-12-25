@@ -89,25 +89,28 @@ func (f fixture) update(in models.UpdateSongInput) models.SongReadable {
 	return *song
 }
 
-func TestUpdateSongReplacesState(t *testing.T) {
+func TestUpdateSongChangesOnlyWhatIsSet(t *testing.T) {
 	f := newFixture(t)
 	a, b, p := f.artist("A"), f.artist("B"), f.producer("P")
 	albumID := f.album("Album", a)
 	id := f.song(models.CreateSongInput{Name: "Track", ArtistIDs: []int64{a}, ProducerIDs: []int64{p},
 		AlbumID: &albumID, TrackNumber: ptr(2)})
 
-	got := f.update(models.UpdateSongInput{ID: id, AlbumID: &albumID, TrackNumber: ptr(4), Name: ptr("New"), ArtistIDs: []int64{b, a}})
+	got := f.update(models.UpdateSongInput{ID: id, TrackNumber: ptr(4), Name: ptr("New"), ArtistIDs: []int64{b, a}})
 	equal(t, "name", got.Name, "New")
 	equal(t, "track", got.TrackNumber, ptr(4))
 	equal(t, "artist", got.Artist, "B, A")
 	equal(t, "producers untouched by nil", len(got.Producers), 1)
 	equal(t, "returned state is stored", got, f.readable(id))
 
-	got = f.update(models.UpdateSongInput{ID: id})
-	equal(t, "name kept", got.Name, "New")
+	unchanged := f.update(models.UpdateSongInput{ID: id})
+	unchanged.UpdatedAt = got.UpdatedAt
+	equal(t, "nothing set", unchanged, got)
+	equal(t, "album kept", got.Album.ID, albumID)
+
+	got = f.update(models.UpdateSongInput{ID: id, AlbumName: ptr(""), TrackNumber: ptr(0)})
 	equal(t, "album cleared", got.Album, (*models.Album)(nil))
 	equal(t, "track cleared", got.TrackNumber, (*int)(nil))
-	equal(t, "artists untouched by nil", got.Artist, "B, A")
 
 	got = f.update(models.UpdateSongInput{ID: id, ArtistIDs: []int64{}, ProducerIDs: []int64{}})
 	equal(t, "artists cleared by empty", got.Artists, []models.Artist{})
@@ -126,13 +129,15 @@ func TestUpdateSongResolvesAlbumName(t *testing.T) {
 	got = f.update(models.UpdateSongInput{ID: id, AlbumName: ptr("ALBUM")})
 	equal(t, "nil artists use the song's own", got.AlbumID, &existing)
 
-	got = f.update(models.UpdateSongInput{ID: id, AlbumName: ptr("Track - Single"), ArtistIDs: []int64{b}, IsSingle: true})
+	got = f.update(models.UpdateSongInput{ID: id, AlbumName: ptr("Track - Single"), ArtistIDs: []int64{b}, IsSingle: ptr(true)})
 	equal(t, "single", got.Album.IsSingle, true)
 	equal(t, "inherited artwork", got.Album.ArtworkPath, ptr("uploads/artwork/s.jpg"))
+	got = f.update(models.UpdateSongInput{ID: id, AlbumName: ptr("New - Single")})
+	equal(t, "still a single", got.Album.IsSingle, true)
 
 	got = f.update(models.UpdateSongInput{ID: id, AlbumID: &existing, AlbumName: ptr("  "), ArtistIDs: []int64{b}})
 	equal(t, "blank name clears the album", got.AlbumID, (*int64)(nil))
-	equal(t, "albums", f.int(`SELECT COUNT(*) FROM albums`), 2)
+	equal(t, "albums", f.int(`SELECT COUNT(*) FROM albums`), 3)
 }
 
 func TestUpdateSongIsAtomic(t *testing.T) {

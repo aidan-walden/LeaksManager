@@ -41,13 +41,14 @@ func insertAlbum(ctx context.Context, tx *sql.Tx, album models.Album, artistIDs 
 	return album, linkOrdered(ctx, tx, albumArtists, id, artistIDs, ts)
 }
 
-// UpdateAlbum clears an omitted year or genre, but keeps the name if it is omitted and the
-// artists if there are none, because an album must have an artist.
+// UpdateAlbum changes only the fields that are set. An empty list of artists changes nothing,
+// because an album must have an artist.
 func (l *Library) UpdateAlbum(ctx context.Context, in models.UpdateAlbumInput) error {
 	ts := now()
 	return db.InTx(ctx, l.db, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx,
-			`UPDATE albums SET name = COALESCE(?, name), genre = ?, year = ?, updated_at = ? WHERE id = ?`,
+			`UPDATE albums SET name = COALESCE(?, name), genre = NULLIF(COALESCE(?, genre), ''), year = NULLIF(COALESCE(?, year), 0),
+				updated_at = ? WHERE id = ?`,
 			in.Name, in.Genre, in.Year, ts, in.ID)
 		if err != nil || len(in.ArtistIDs) == 0 {
 			return err
@@ -133,31 +134,43 @@ func findAlbumByName(ctx context.Context, q db.Querier, name string) (*models.Al
 	return &albums[0], nil
 }
 
-// resolveOrCreateAlbum finds the album with this name, ignoring case, and exactly these
-// artists in this order, or creates it. A blank name means no album, so it returns nil.
+// findAlbum finds the album with this name, ignoring case, and exactly these artists in this
+// order. It returns nil and no error when there is no such album.
+func findAlbum(ctx context.Context, q db.Querier, name string, artistIDs []int64) (*models.Album, error) {
+	candidates, err := findAlbumsByName(ctx, q, name)
+	if err != nil {
+		return nil, err
+	}
+	for _, album := range candidates {
+		artists, err := getArtistsForAlbum(ctx, q, album.ID)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Equal(artistIDsOf(artists), artistIDs) {
+			return &album, nil
+		}
+	}
+	return nil, nil
+}
+
+// resolveOrCreateAlbum is findAlbum, but creates the album if there is none. A blank name
+// means no album, so it returns nil.
 func resolveOrCreateAlbum(ctx context.Context, tx *sql.Tx, name string, artistIDs []int64, opts models.AlbumResolutionOpts) (*models.Album, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, nil
 	}
-	candidates, err := findAlbumsByName(ctx, tx, name)
+	found, err := findAlbum(ctx, tx, name, artistIDs)
 	if err != nil {
 		return nil, err
 	}
-	for _, album := range candidates {
-		artists, err := getArtistsForAlbum(ctx, tx, album.ID)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Equal(artistIDsOf(artists), artistIDs) {
-			continue
-		}
-		if opts.IsSingle && !album.IsSingle {
-			album.IsSingle, album.UpdatedAt = true, now()
+	if found != nil {
+		if opts.IsSingle && !found.IsSingle {
+			found.IsSingle, found.UpdatedAt = true, now()
 			_, err = tx.ExecContext(ctx, `UPDATE albums SET is_single = 1, updated_at = ? WHERE id = ?`,
-				album.UpdatedAt, album.ID)
+				found.UpdatedAt, found.ID)
 		}
-		return &album, err
+		return found, err
 	}
 
 	album := models.Album{Name: name, IsSingle: opts.IsSingle}

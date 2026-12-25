@@ -9,6 +9,7 @@
 	import { page } from '$app/state';
 	import type { SongReadable } from '$lib/ipc';
 	import { loadArtworkPreviewBlob } from '$lib/utils/artwork-preview';
+	import { changedFields } from '$lib/utils/changed-fields';
 	import { notifyTagWriteFailures } from '$lib/utils/tag-write-failures';
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import ChevronsUpDownIcon from '@lucide/svelte/icons/chevrons-up-down';
@@ -33,10 +34,10 @@
 
 	const initial = untrack(() => ({
 		name: song.name,
-		album: song.album?.name ?? '',
+		albumName: song.album?.name ?? '',
 		artistIds: song.artists.map((a) => a.id),
 		producerIds: song.producers.map((p) => p.id),
-		trackNumber: song.trackNumber,
+		trackNumber: song.trackNumber ?? 0,
 		isSingle: song.album?.isSingle ?? false
 	}));
 
@@ -44,12 +45,12 @@
 	let storedArtwork = $state<Blob | null>(null);
 	let albumPopoverOpen = $state(false);
 	let songName = $state(initial.name);
-	let albumName = $state(initial.album);
-	let manualAlbumName = $state(initial.isSingle ? '' : initial.album);
+	let albumName = $state(initial.albumName);
+	let manualAlbumName = $state(initial.isSingle ? '' : initial.albumName);
 	let selectedArtistIds = $state([...initial.artistIds]);
 	let selectedProducerIds = $state([...initial.producerIds]);
-	let trackNumber = $state(initial.trackNumber);
-	let manualTrackNumber = $state(initial.trackNumber);
+	let trackNumber = $state(song.trackNumber);
+	let manualTrackNumber = $state(song.trackNumber);
 	let isSingle = $state(initial.isSingle);
 
 	// The song's own artwork, or the artwork it inherits from its album.
@@ -88,7 +89,9 @@
 
 	$effect(() => {
 		if (isSingle) {
-			albumName = makeSingleAlbumName(songName);
+			// The album of a single can have another name, which isn't the user's edit.
+			const untouched = initial.isSingle && songName === initial.name;
+			albumName = untouched ? initial.albumName : makeSingleAlbumName(songName);
 			return;
 		}
 
@@ -102,29 +105,22 @@
 		file = files[0];
 	};
 
-	// Don't rewrite the song or its file when nothing changed.
-	const beforeSubmit = (): boolean => {
-		const current = {
+	const edits = $derived(
+		changedFields(initial, {
 			name: songName,
-			album: albumName,
+			albumName: albumName.trim(),
 			artistIds: selectedArtistIds,
 			producerIds: selectedProducerIds,
-			trackNumber,
+			trackNumber: trackNumber ?? 0,
 			isSingle
-		};
-		return file !== null || JSON.stringify(current) !== JSON.stringify(initial);
-	};
+		})
+	);
+
+	// Don't rewrite the song or its file when nothing changed.
+	const beforeSubmit = (): boolean => file !== null || Object.keys(edits).length > 0;
 
 	async function handleSubmit(): Promise<void> {
-		await ipcActions.updateSong({
-			id: song.id,
-			name: songName,
-			albumName: albumName.trim() || undefined,
-			artistIds: selectedArtistIds,
-			producerIds: selectedProducerIds,
-			trackNumber: trackNumber ?? undefined,
-			isSingle
-		});
+		await ipcActions.updateSong({ id: song.id, ...edits });
 
 		// write metadata to disk
 		const { success } = await ipcActions.writeSongMetadata(song.id);
@@ -211,10 +207,7 @@
 										}}
 									>
 										<CheckIcon
-											class={cn(
-												'mr-2 h-4 w-4',
-												albumName !== album.name && 'text-transparent'
-											)}
+											class={cn('mr-2 h-4 w-4', albumName !== album.name && 'text-transparent')}
 										/>
 										{album.name}
 									</Command.Item>

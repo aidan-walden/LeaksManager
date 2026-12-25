@@ -29,7 +29,7 @@ func (l *Library) GetInitialData(ctx context.Context) (models.InitialData, error
 	if data.Producers, err = getProducersWithAliases(ctx, l.db); err != nil {
 		return models.InitialData{}, err
 	}
-	if data.HasUnsyncedChanges, err = l.hasUnsyncedChanges(ctx, data.Settings.ImportToAppleMusic); err != nil {
+	if data.HasUnsyncedChanges, err = l.hasUnsyncedChanges(ctx, data.Settings); err != nil {
 		return models.InitialData{}, err
 	}
 	return data, nil

@@ -48,11 +48,17 @@ type ICloudLookup struct {
 	Err  error // The other songs' answers are still good.
 }
 
-// ICloudEdit has the fields to change in Apple Music. nil leaves a field alone, and a zero
-// value clears it.
+// ICloudEdit has some of a song's values, such as the ones to change in Apple Music. A zero
+// value clears a field, and nil says nothing about it. The JSON keys are those of ICloudTags.
 type ICloudEdit struct {
-	Title, Artist, Album, AlbumArtist, Genre, Composer *string
-	Year, TrackNumber                                  *int
+	Title       *string `json:"title,omitempty"`
+	Artist      *string `json:"artist,omitempty"`
+	Album       *string `json:"album,omitempty"`
+	AlbumArtist *string `json:"albumArtist,omitempty"`
+	Genre       *string `json:"genre,omitempty"`
+	Composer    *string `json:"composer,omitempty"`
+	Year        *int    `json:"year,omitempty"`
+	TrackNumber *int    `json:"trackNumber,omitempty"`
 }
 
 // Apply makes the edit in tags.
@@ -81,8 +87,10 @@ type ICloudPush struct {
 	// Edit has what changed here since both sides agreed. It is nil if that is not known, and
 	// then everything is sent.
 	Edit *ICloudEdit
-	// Values and ChangeCount belong together: they are the song as of the push.
+	// The rest belongs together: it is the song as of the push. Values is all that Apple can
+	// get, and Base what the song itself says that Apple has after the push.
 	Values      ICloudTags
+	Base        ICloudEdit
 	ChangeCount int64
 }
 

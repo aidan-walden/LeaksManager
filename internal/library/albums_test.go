@@ -77,11 +77,16 @@ func TestUpdateAlbum(t *testing.T) {
 	noErr(t, f.UpdateAlbum(f.ctx, models.UpdateAlbumInput{ID: id, ArtistIDs: []int64{b, a}}))
 	album, err = getAlbumWithArtists(f.ctx, f.db, id)
 	noErr(t, err)
+	equal(t, "genre kept", album.Genre, ptr("Jazz"))
+	equal(t, "year kept", album.Year, ptr(2001))
+	equal(t, "unsynced after artist edit", f.unsynced(), []int64{inAlbum})
+	noErr(t, f.UpdateAlbum(f.ctx, models.UpdateAlbumInput{ID: id, Genre: ptr(""), Year: ptr(0)}))
+	album, err = getAlbumWithArtists(f.ctx, f.db, id)
+	noErr(t, err)
 	equal(t, "name", album.Name, "New")
 	equal(t, "genre cleared", album.Genre, (*string)(nil))
 	equal(t, "year cleared", album.Year, (*int)(nil))
 	equal(t, "artists", artistIDsOf(album.Artists), []int64{b, a})
-	equal(t, "unsynced after artist edit", f.unsynced(), []int64{inAlbum})
 }
 
 func TestUploadAlbumArt(t *testing.T) {

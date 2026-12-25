@@ -1,6 +1,7 @@
 package library
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -14,51 +15,91 @@ import (
 	"leaks-manager/internal/models"
 )
 
-// fields says which of a song's values something is about, or all of them.
-type fields struct {
-	title, artist, album, albumArtist, genre, composer, year, trackNumber bool
+// fields says which of a song's values something is about.
+type fields uint8
+
+const (
+	titleField fields = 1 << iota
+	artistField
+	albumField
+	albumArtistField
+	genreField
+	composerField
+	yearField
+	trackNumberField
+
+	allFields fields = 1<<iota - 1
+)
+
+func (f fields) has(field fields) bool { return f&field != 0 }
+
+func (f *fields) set(field fields, on bool) {
+	*f &^= field
+	if on {
+		*f |= field
+	}
 }
 
-var allFields = fields{true, true, true, true, true, true, true, true}
+func differences(a, b models.ICloudTags) (f fields) {
+	f.set(titleField, a.Title != b.Title)
+	f.set(artistField, a.Artist != b.Artist)
+	f.set(albumField, a.Album != b.Album)
+	f.set(albumArtistField, a.AlbumArtist != b.AlbumArtist)
+	f.set(genreField, a.Genre != b.Genre)
+	f.set(composerField, a.Composer != b.Composer)
+	f.set(yearField, a.Year != b.Year)
+	f.set(trackNumberField, a.TrackNumber != b.TrackNumber)
+	return f
+}
 
-func differences(a, b models.ICloudTags) fields {
-	return fields{a.Title != b.Title, a.Artist != b.Artist, a.Album != b.Album, a.AlbumArtist != b.AlbumArtist,
-		a.Genre != b.Genre, a.Composer != b.Composer, a.Year != b.Year, a.TrackNumber != b.TrackNumber}
+// fieldsOf returns the fields that e has a value for.
+func fieldsOf(e models.ICloudEdit) (f fields) {
+	f.set(titleField, e.Title != nil)
+	f.set(artistField, e.Artist != nil)
+	f.set(albumField, e.Album != nil)
+	f.set(albumArtistField, e.AlbumArtist != nil)
+	f.set(genreField, e.Genre != nil)
+	f.set(composerField, e.Composer != nil)
+	f.set(yearField, e.Year != nil)
+	f.set(trackNumberField, e.TrackNumber != nil)
+	return f
+}
+
+// copyTo puts the values of these fields in e, and leaves the others alone.
+func (f fields) copyTo(e *models.ICloudEdit, tags models.ICloudTags) {
+	copyIf(f.has(titleField), &e.Title, tags.Title)
+	copyIf(f.has(artistField), &e.Artist, tags.Artist)
+	copyIf(f.has(albumField), &e.Album, tags.Album)
+	copyIf(f.has(albumArtistField), &e.AlbumArtist, tags.AlbumArtist)
+	copyIf(f.has(genreField), &e.Genre, tags.Genre)
+	copyIf(f.has(composerField), &e.Composer, tags.Composer)
+	copyIf(f.has(yearField), &e.Year, tags.Year)
+	copyIf(f.has(trackNumberField), &e.TrackNumber, tags.TrackNumber)
+}
+
+func copyIf[T any](wanted bool, to **T, value T) {
+	if wanted {
+		*to = &value
+	}
 }
 
 // edit has the values of these fields.
 func (f fields) edit(tags models.ICloudTags) *models.ICloudEdit {
-	return &models.ICloudEdit{
-		Title: pick(f.title, tags.Title), Artist: pick(f.artist, tags.Artist), Album: pick(f.album, tags.Album),
-		AlbumArtist: pick(f.albumArtist, tags.AlbumArtist), Genre: pick(f.genre, tags.Genre), Composer: pick(f.composer, tags.Composer),
-		Year: pick(f.year, tags.Year), TrackNumber: pick(f.trackNumber, tags.TrackNumber),
-	}
-}
-
-func pick[T any](wanted bool, value T) *T {
-	if !wanted {
-		return nil
-	}
-	return &value
-}
-
-// without returns the fields that are in f and not in g.
-func (f fields) without(g fields) fields {
-	return fields{f.title && !g.title, f.artist && !g.artist, f.album && !g.album, f.albumArtist && !g.albumArtist,
-		f.genre && !g.genre, f.composer && !g.composer, f.year && !g.year, f.trackNumber && !g.trackNumber}
+	var e models.ICloudEdit
+	f.copyTo(&e, tags)
+	return &e
 }
 
 // songValues are the values that a song has in this app, as a push sends them.
 type songValues struct {
 	models.ICloudTags
+	// own is what the song itself says. It is blank where the app fills a gap: with the artist
+	// for the album artist, and with a single for the album. Only own can be the user's edit.
+	own         models.ICloudTags
 	song        models.SongReadable
 	iCloudID    string
 	synced      bool
 	changeCount int64
-	// These values come from other ones, so they can change without the user editing them.
-	ownSingle        bool // the album is made up from the title
-	albumGenre       bool // the genre is the album's
-	artistsFromTrack bool // the album artist is the song's artist
 }
 
 func songValuesOf(ctx context.Context, q db.Querier, songID int64) (v songValues, err error) {
@@ -73,18 +114,9 @@ func songValuesOf(ctx context.Context, q db.Querier, songID int64) (v songValues
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(synced, 0) = 1 FROM songs WHERE id = ?`, songID).Scan(&v.synced); err != nil {
 		return v, err
 	}
-	v.Title, v.Artist = song.Name, song.Artist
-	v.Year, v.TrackNumber = deref(song.Year), deref(song.TrackNumber)
-	if v.Album, err = effectiveAlbumName(ctx, q, *song); err != nil {
-		return v, err
-	}
 	album := deref(song.Album)
-	v.ownSingle = album.Name == "" && v.Album != ""
-	v.Genre = deref(song.Genre)
-	if v.Genre == "" {
-		v.Genre = deref(album.Genre)
-		v.albumGenre = v.Genre != ""
-	}
+	v.own = models.ICloudTags{Title: song.Name, Artist: song.Artist, Album: album.Name, Genre: cmp.Or(deref(song.Genre), deref(album.Genre)),
+		Year: deref(song.Year), TrackNumber: deref(song.TrackNumber)}
 	if song.Album != nil {
 		artists, err := getArtistsForAlbum(ctx, q, album.ID)
 		if err != nil {
@@ -94,55 +126,63 @@ func songValuesOf(ctx context.Context, q db.Querier, songID int64) (v songValues
 		for i, a := range artists {
 			names[i] = a.Name
 		}
-		v.AlbumArtist = strings.Join(names, ", ")
-	}
-	if v.AlbumArtist == "" {
-		v.AlbumArtist, v.artistsFromTrack = v.Artist, true
+		v.own.AlbumArtist = strings.Join(names, ", ")
 	}
 	producers := make([]string, len(song.Producers))
 	for i, p := range song.Producers {
 		producers[i] = p.Name
 	}
-	v.Composer = strings.Join(producers, ", ")
+	v.own.Composer = strings.Join(producers, ", ")
+
+	v.ICloudTags = v.own
+	v.AlbumArtist = cmp.Or(v.AlbumArtist, v.Artist)
+	if v.Album, err = effectiveAlbumName(ctx, q, *song); err != nil {
+		return v, err
+	}
 	return v, nil
 }
 
-// changed returns what the user edited here since both sides agreed. A value that follows
-// from others only counts if Apple had the earlier one from this app too.
-func (v songValues) changed(seen, base models.ICloudTags) fields {
-	f := differences(v.ICloudTags, base)
-	f.title = f.title && v.Title != ""
-	if v.ownSingle {
-		f.album = f.album && base.Album != "" && seen.Album == base.Album
+// changed returns what the user edited here since both sides agreed. A field that base lacks
+// can be an edit, so it counts as one. If it is blank that is too little to clear it in Apple
+// Music, except for the album: a song without one probably left it.
+func (v songValues) changed(seen models.ICloudTags, base models.ICloudEdit) fields {
+	agreed := v.own
+	base.Apply(&agreed)
+	unknown := allFields &^ fieldsOf(base) & (differences(v.own, models.ICloudTags{}) | albumField)
+	f := differences(v.own, agreed) | unknown
+	if v.Title == "" {
+		f &^= titleField
 	}
-	if v.albumGenre {
-		f.genre = f.genre && base.Genre != "" && seen.Genre == base.Genre
+	if v.AlbumArtist == v.Artist && (seen.AlbumArtist == "" || seen.AlbumArtist == seen.Artist && !f.has(artistField)) {
+		f &^= albumArtistField // It is the artist on both sides. Without one, Apple shows the artist.
 	}
-	if v.artistsFromTrack {
-		f.albumArtist = f.albumArtist && base.AlbumArtist == base.Artist && seen.AlbumArtist == base.AlbumArtist
-	}
-	if seen.AlbumArtist == "" && v.AlbumArtist == v.Artist {
-		f.albumArtist = false // Without an album artist, Apple shows the artist.
-	}
-	return f
+	return f & differences(v.ICloudTags, seen)
+}
+
+// followers returns the made-up values that a push has to update because of these edits. That
+// is only right if Apple's value is made up the same way: another one is the user's.
+func (v songValues) followers(edited fields, seen models.ICloudTags) (f fields) {
+	f.set(albumArtistField, edited.has(artistField) && v.own.AlbumArtist == "" && seen.AlbumArtist == seen.Artist)
+	f.set(albumField, edited.has(titleField) && v.own.Album == "" && seen.Album == singleName(seen.Title))
+	return f & differences(v.ICloudTags, seen)
 }
 
 // icloudLink is a row of icloud_tracks.
 type icloudLink struct {
-	trackID    string
-	tags       models.ICloudTags
-	seen, base *models.ICloudTags
-	songID     *int64
+	trackID string
+	tags    models.ICloudTags
+	seen    *models.ICloudTags
+	base    models.ICloudEdit
+	songID  *int64
+	listed  bool
 }
-
-const linkCols = `track_id, tags, seen, base, song_id`
 
 func queryICloudLink(ctx context.Context, q db.Querier, where string, args ...any) (*icloudLink, error) {
 	var link icloudLink
 	var tags string
 	var seen, base *string
-	err := q.QueryRowContext(ctx, `SELECT `+linkCols+` FROM icloud_tracks WHERE `+where, args...).
-		Scan(&link.trackID, &tags, &seen, &base, &link.songID)
+	err := q.QueryRowContext(ctx, `SELECT track_id, tags, seen, base, song_id, presence = 'listed' FROM icloud_tracks WHERE `+where, args...).
+		Scan(&link.trackID, &tags, &seen, &base, &link.songID, &link.listed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -150,13 +190,11 @@ func queryICloudLink(ctx context.Context, q db.Querier, where string, args ...an
 		return nil, err
 	}
 	err = json.Unmarshal([]byte(tags), &link.tags)
-	for _, snapshot := range []struct {
-		from *string
-		to   **models.ICloudTags
-	}{{seen, &link.seen}, {base, &link.base}} {
-		if err == nil && snapshot.from != nil {
-			err = json.Unmarshal([]byte(*snapshot.from), snapshot.to)
-		}
+	if err == nil && seen != nil {
+		err = json.Unmarshal([]byte(*seen), &link.seen)
+	}
+	if err == nil && base != nil {
+		err = json.Unmarshal([]byte(*base), &link.base)
 	}
 	return &link, err
 }
@@ -170,26 +208,18 @@ func findICloudLink(ctx context.Context, q db.Querier, account string, songID in
 	return queryICloudLink(ctx, q, `account = ? AND song_id = ? ORDER BY presence = 'gone', rowid DESC LIMIT 1`, account, songID)
 }
 
-func saveBaselines(ctx context.Context, tx *sql.Tx, account, trackID string, seen, base *models.ICloudTags) error {
-	seenJSON, err := snapshotJSON(seen)
+func saveBaselines(ctx context.Context, tx *sql.Tx, account, trackID string, seen models.ICloudTags, base models.ICloudEdit) error {
+	seenJSON, err := json.Marshal(seen)
 	if err != nil {
 		return err
 	}
-	baseJSON, err := snapshotJSON(base)
+	baseJSON, err := json.Marshal(base)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE icloud_tracks SET seen = ?, base = ?, attempts = 0, retry_at = 0, error = NULL
-		WHERE account = ? AND track_id = ?`, seenJSON, baseJSON, account, trackID)
+		WHERE account = ? AND track_id = ?`, string(seenJSON), string(baseJSON), account, trackID)
 	return err
-}
-
-func snapshotJSON(tags *models.ICloudTags) (*string, error) {
-	if tags == nil {
-		return nil, nil
-	}
-	b, err := json.Marshal(tags)
-	return new(string(b)), err
 }
 
 // UpdateFromICloud merges the user's edits in Apple Music into the song, field by field. It
@@ -198,10 +228,13 @@ func snapshotJSON(tags *models.ICloudTags) (*string, error) {
 // A field that was edited on one side only is taken from there, and where both sides were
 // edited, this app's value wins. A baseline only moves on for the fields on which both sides
 // agree now, so no edit is dropped or applied twice. A song with other edits stays unsynced.
+//
+// Known limit: if the answer to a pushed edit is lost, and the user undoes the edit here before
+// the next sync, Apple's copy of it looks like an edit there and comes back.
 func (l *Library) UpdateFromICloud(ctx context.Context, account, trackID string) (changed bool, err error) {
 	var songID int64
+	var renamed []int64
 	err = db.InTx(ctx, l.db, func(tx *sql.Tx) error {
-		changed = false
 		link, err := icloudLinkOf(ctx, tx, account, trackID)
 		if err != nil || link == nil || link.songID == nil || link.seen == nil {
 			return err
@@ -212,15 +245,11 @@ func (l *Library) UpdateFromICloud(ctx context.Context, account, trackID string)
 			return err
 		}
 		tags, seen := link.tags, *link.seen
-		mine := allFields // Without a baseline, any of them can be an edit.
-		if link.base != nil {
-			mine = local.changed(seen, *link.base)
-		}
-		equal := allFields.without(differences(local.ICloudTags, tags))
-		mine = mine.without(equal)
-		theirs := differences(tags, seen).without(mine).without(equal)
+		open := differences(local.ICloudTags, tags) // on the others, both sides are equal
+		mine := local.changed(seen, link.base) & open
+		theirs := differences(tags, seen) & open &^ mine
 
-		if changed, err = applyICloudEdits(ctx, tx, local, tags, theirs, mine); err != nil {
+		if changed, renamed, err = applyICloudEdits(ctx, tx, account, local, tags, theirs, mine); err != nil {
 			return err
 		}
 		merged := local
@@ -228,144 +257,241 @@ func (l *Library) UpdateFromICloud(ctx context.Context, account, trackID string)
 			if merged, err = songValuesOf(ctx, tx, songID); err != nil {
 				return err
 			}
+			// The song can have had the genre of the album that it left. It keeps that if Apple
+			// has a genre too, or will get this one.
+			if !theirs.has(genreField) && (mine.has(genreField) || tags.Genre != "") && merged.own.Genre != local.own.Genre {
+				if _, err := tx.ExecContext(ctx, `UPDATE songs SET genre = ? WHERE id = ?`, positive(&local.own.Genre), songID); err != nil {
+					return err
+				}
+				if merged, err = songValuesOf(ctx, tx, songID); err != nil {
+					return err
+				}
+			}
 			if local.synced { // Last, because the sync triggers undo it.
 				if err := markSynced(ctx, tx, songID); err != nil {
 					return err
 				}
 			}
 		}
-		agreed := allFields.without(mine)
+		agreed := allFields &^ mine
 		agreed.edit(tags).Apply(&seen)
-		base := link.base
-		if base != nil {
-			agreed.edit(merged.ICloudTags).Apply(base)
-		} else if mine == (fields{}) {
-			base = &merged.ICloudTags
-		}
-		return saveBaselines(ctx, tx, account, trackID, &seen, base)
+		agreed.copyTo(&link.base, merged.own)
+		return saveBaselines(ctx, tx, account, trackID, seen, link.base)
 	})
 	if err != nil {
 		return false, err
 	}
 	if changed {
-		l.WriteSongMetadata(context.WithoutCancel(ctx), songID)
+		for _, id := range append(renamed, songID) {
+			l.WriteSongMetadata(context.WithoutCancel(ctx), id)
+		}
 	}
 	return changed, nil
 }
 
 // applyICloudEdits takes over the fields in theirs from tags. mine has the fields that the
-// user edited here.
-func applyICloudEdits(ctx context.Context, tx *sql.Tx, local songValues, tags models.ICloudTags, theirs, mine fields) (changed bool, err error) {
+// user edited here. If it renamed the song's album, it returns the other songs in it.
+//
+// Known limit: albums and artists are found by name without regard to case, so an edit in Apple
+// Music that only changes the case of one doesn't come down.
+func applyICloudEdits(ctx context.Context, tx *sql.Tx, account string, local songValues, tags models.ICloudTags, theirs, mine fields) (changed bool, renamed []int64, err error) {
 	songID := local.song.ID
-	set := func(column string, value any) error {
+	for _, column := range []struct {
+		field fields
+		name  string
+		value any
+	}{
+		{titleField, "name", positive(&tags.Title)},
+		{genreField, "genre", positive(&tags.Genre)},
+		{yearField, "year", positive(&tags.Year)},
+		{trackNumberField, "track_number", positive(&tags.TrackNumber)},
+	} {
+		if !theirs.has(column.field) || column.field == titleField && tags.Title == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE songs SET `+column.name+` = ? WHERE id = ?`, column.value, songID); err != nil {
+			return false, nil, err
+		}
 		changed = true
-		_, err := tx.ExecContext(ctx, `UPDATE songs SET `+column+` = ? WHERE id = ?`, value, songID)
-		return err
 	}
-	if theirs.title && tags.Title != "" {
-		if err := set("name", tags.Title); err != nil {
-			return false, err
-		}
-	}
-	if theirs.genre {
-		if err := set("genre", positive(&tags.Genre)); err != nil {
-			return false, err
-		}
-	}
-	if theirs.year {
-		if err := set("year", positive(&tags.Year)); err != nil {
-			return false, err
-		}
-	}
-	if theirs.trackNumber {
-		if err := set("track_number", positive(&tags.TrackNumber)); err != nil {
-			return false, err
-		}
-	}
-	if theirs.artist {
+	if theirs.has(artistField) {
 		artistIDs, err := artistIDsByCredit(ctx, tx, tags.Artist)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if err := replaceLinks(ctx, tx, songArtists, songID, artistIDs, now()); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		changed = true
 	}
-	if theirs.composer {
+	if theirs.has(composerField) {
 		// Without producers here, the tag may just name composers.
 		producerIDs, err := knownProducers(ctx, tx, tags.Composer)
 		if err == nil && local.Composer != "" {
 			producerIDs, err = findOrCreateProducers(ctx, tx, splitCredit(tags.Composer))
 		}
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if len(producerIDs) > 0 || local.Composer != "" {
 			if err := replaceLinks(ctx, tx, songProducers, songID, producerIDs, now()); err != nil {
-				return false, err
+				return false, nil, err
 			}
 			changed = true
 		}
 	}
 
-	name := tags.Album
-	if mine.album {
-		name = deref(local.song.Album).Name
+	name := local.own.Album
+	if theirs.has(albumField) {
+		name = tags.Album
 	}
-	if theirs.album || theirs.albumArtist && name != "" {
+	if theirs.has(albumField) || theirs.has(albumArtistField) && name != "" {
 		// The album artist can be the user's edit here, or be the same on both sides although
 		// it is written differently.
 		var albumArtistIDs []int64
-		if local.song.Album != nil && !theirs.albumArtist && (mine.albumArtist || tags.AlbumArtist != "") {
+		if local.song.Album != nil && !theirs.has(albumArtistField) && (mine.has(albumArtistField) || tags.AlbumArtist != "") {
 			artists, err := getArtistsForAlbum(ctx, tx, local.song.Album.ID)
 			if err != nil {
-				return false, err
+				return false, nil, err
 			}
 			albumArtistIDs = artistIDsOf(artists)
 		}
 		if len(albumArtistIDs) == 0 {
 			if albumArtistIDs, err = artistIDsByCredit(ctx, tx, tags.AlbumArtist); err != nil {
-				return false, err
+				return false, nil, err
 			}
 		}
-		if err := moveToICloudAlbum(ctx, tx, songID, name, albumArtistIDs); err != nil {
-			return false, err
+		if renamed, err = moveToICloudAlbum(ctx, tx, account, local.song, name, albumArtistIDs, theirs); err != nil {
+			return false, nil, err
 		}
 		changed = true
 	}
-	return changed, nil
+	return changed, renamed, nil
 }
 
-// moveToICloudAlbum puts a song in an album, found or created by its name and artists. It
-// never changes an existing album, because other songs are in it.
-func moveToICloudAlbum(ctx context.Context, tx *sql.Tx, songID int64, name string, artistIDs []int64) error {
+// moveToICloudAlbum puts a song in an album, found or created by its name and artists. An
+// album that the user edited in Apple Music for all of its songs at once is changed itself, and
+// then moveToICloudAlbum returns the other songs in it. Otherwise it stays as it is, because
+// other songs are in it. edited has the fields that the user edited, for a song that was here.
+func moveToICloudAlbum(ctx context.Context, tx *sql.Tx, account string, song models.SongReadable, name string, artistIDs []int64, edited fields) (renamed []int64, err error) {
 	var albumID *int64
-	if strings.TrimSpace(name) != "" {
+	name = strings.TrimSpace(name)
+	if name != "" {
 		if len(artistIDs) == 0 {
 			// Only the lead artist, or each song with a guest would get an album of its own.
-			artists, err := artistsByOwner(ctx, tx, songArtists, []int64{songID})
+			artists, err := artistsByOwner(ctx, tx, songArtists, []int64{song.ID})
 			if err != nil {
-				return err
+				return nil, err
 			}
-			artistIDs = artistIDsOf(artists[songID])
+			artistIDs = artistIDsOf(artists[song.ID])
 			artistIDs = artistIDs[:min(1, len(artistIDs))]
 		}
 		if len(artistIDs) == 0 {
 			unknown, err := findOrCreateArtist(ctx, tx, "Unknown Artist")
 			if err != nil {
-				return err
+				return nil, err
 			}
 			artistIDs = []int64{unknown}
 		}
-		album, err := resolveOrCreateAlbum(ctx, tx, name, artistIDs, models.AlbumResolutionOpts{InheritArtworkFromSongID: &songID})
+		album, err := findAlbum(ctx, tx, name, artistIDs)
 		if err != nil {
-			return err
+			return nil, err
+		}
+		if album == nil && song.Album != nil {
+			others, whole, err := editedAsAWhole(ctx, tx, account, song, edited)
+			if err != nil {
+				return nil, err
+			}
+			if whole {
+				return editICloudAlbum(ctx, tx, account, song.Album.ID, name, artistIDs, others, edited)
+			}
+		}
+		if album == nil {
+			// It is the same album to the user, so what Apple doesn't have comes along.
+			from := deref(song.Album)
+			created, err := insertAlbum(ctx, tx, models.Album{Name: name, Genre: from.Genre, Year: from.Year,
+				ArtworkPath: cmp.Or(from.ArtworkPath, song.ArtworkPath)}, artistIDs)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO icloud_albums (album_id) VALUES (?)`, created.ID); err != nil {
+				return nil, err
+			}
+			album = &created
 		}
 		albumID = &album.ID
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE songs SET album_id = ? WHERE id = ?`, albumID, songID)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE songs SET album_id = ? WHERE id = ?`, albumID, song.ID); err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM albums WHERE id = ? AND id IN (SELECT album_id FROM icloud_albums)
+		AND NOT EXISTS (SELECT 1 FROM songs WHERE album_id = albums.id)`, song.AlbumID)
+	return nil, err
+}
+
+// editedAsAWhole reports whether all songs of the song's album have the same new album name and
+// artist in Apple Music, and returns the other ones.
+func editedAsAWhole(ctx context.Context, tx *sql.Tx, account string, song models.SongReadable, edited fields) (others []icloudLink, whole bool, err error) {
+	link, err := findICloudLink(ctx, tx, account, song.ID)
+	if err != nil || link == nil || edited.has(albumArtistField) && link.tags.AlbumArtist == "" {
+		return nil, false, err // Without an album artist, each song has its own.
+	}
+	ids, err := queryAll(ctx, tx, idDest, `SELECT id FROM songs WHERE album_id = ? AND id != ? ORDER BY id`, song.Album.ID, song.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, id := range ids {
+		other, err := findICloudLink(ctx, tx, account, id)
+		if err != nil || other == nil || other.seen == nil || !other.listed ||
+			differences(other.tags, link.tags)&edited&(albumField|albumArtistField) != 0 {
+			return nil, false, err
+		}
+		others = append(others, *other)
+	}
+	return others, true, nil
+}
+
+// editICloudAlbum makes the user's edit of an album in Apple Music. others are its songs, except
+// for the one that is being merged. Both sides then agree on the album of all of them.
+func editICloudAlbum(ctx context.Context, tx *sql.Tx, account string, albumID int64, name string, artistIDs []int64, others []icloudLink, edited fields) (songIDs []int64, err error) {
+	synced := map[int64]bool{}
+	for _, link := range others {
+		values, err := songValuesOf(ctx, tx, *link.songID)
+		if err != nil {
+			return nil, err
+		}
+		synced[*link.songID] = values.synced
+	}
+	ts := now()
+	if edited.has(albumField) {
+		if _, err := tx.ExecContext(ctx, `UPDATE albums SET name = ?, updated_at = ? WHERE id = ?`, name, ts, albumID); err != nil {
+			return nil, err
+		}
+	}
+	if edited.has(albumArtistField) {
+		if err := replaceLinks(ctx, tx, albumArtists, albumID, artistIDs, ts); err != nil {
+			return nil, err
+		}
+	}
+	for _, link := range others {
+		id, agreed := *link.songID, edited&(albumField|albumArtistField)
+		values, err := songValuesOf(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		agreed.edit(link.tags).Apply(link.seen)
+		agreed.copyTo(&link.base, values.own)
+		if err := saveBaselines(ctx, tx, account, link.trackID, *link.seen, link.base); err != nil {
+			return nil, err
+		}
+		if synced[id] {
+			if err := markSynced(ctx, tx, id); err != nil {
+				return nil, err
+			}
+		}
+		songIDs = append(songIDs, id)
+	}
+	return songIDs, nil
 }
 
 // markSynced comes last in a transaction, because the sync triggers undo it.
@@ -425,15 +551,17 @@ func knownProducers(ctx context.Context, tx *sql.Tx, composer string) ([]int64, 
 
 // keepCredits replaces the credits that the user didn't edit with how Apple Music writes
 // them. The app only knows a list of artists, and would turn "A & B" into "A, B".
-func (l *Library) keepCredits(ctx context.Context, songID int64, tags *metadata.Tags) error {
-	link, err := queryICloudLink(ctx, l.db, `song_id = ?1 AND track_id = (SELECT icloud_id FROM songs WHERE id = ?1)`, songID)
-	if err != nil || link == nil || link.seen == nil || link.base == nil {
+func keepCredits(ctx context.Context, q db.Querier, values songValues, tags *metadata.Tags) error {
+	link, err := queryICloudLink(ctx, q, `song_id = ? AND track_id = ?`, values.song.ID, values.iCloudID)
+	if err != nil || link == nil || link.seen == nil {
 		return err
 	}
-	if tags.Artist == link.base.Artist && link.seen.Artist != "" {
+	edited := values.changed(*link.seen, link.base)
+	edited |= values.followers(edited, *link.seen)
+	if !edited.has(artistField) && link.seen.Artist != "" {
 		tags.Artist = link.seen.Artist
 	}
-	if tags.AlbumArtist == link.base.AlbumArtist && link.seen.AlbumArtist != "" {
+	if !edited.has(albumArtistField) && link.seen.AlbumArtist != "" {
 		tags.AlbumArtist = link.seen.AlbumArtist
 	}
 	return nil

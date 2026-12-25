@@ -31,6 +31,9 @@ const (
 	maxDeletedAlone = 10 // or fewer than this
 )
 
+// sameLength is how many milliseconds two copies of a song can differ by.
+const sameLength = 2000
+
 // ManyMissingError means that Apple's list lacks so many songs that nothing was removed.
 type ManyMissingError struct{ Missing, Linked int }
 
@@ -93,13 +96,16 @@ func (l *Library) SaveICloudChanges(ctx context.Context, account string, changes
 	return db.InTx(ctx, l.db, func(tx *sql.Tx) error {
 		if changes.Full && len(changes.Tracks)+len(changes.Unready) == 0 {
 			var known bool
-			err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM icloud_tracks WHERE account = ? AND presence != 'gone')`, account).Scan(&known)
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM icloud_tracks WHERE account = ? AND presence NOT IN ('gone', 'unsure'))`, account).Scan(&known)
 			if err == nil && known {
 				err = ErrEmptyLibrary
 			}
 			if err != nil {
 				return err // Without the revision, the next answer is a full list again.
 			}
+		}
+		if err := forgetWrongAccounts(ctx, tx, account, changes.Tracks); err != nil {
+			return err
 		}
 		for _, track := range changes.Tracks {
 			if err := saveICloudTrack(ctx, tx, account, track); err != nil {
@@ -109,6 +115,17 @@ func (l *Library) SaveICloudChanges(ctx context.Context, account string, changes
 		if err := missICloudTracks(ctx, tx, account, changes); err != nil {
 			return err
 		}
+		if changes.Full {
+			// These songs were pushed before the sync was on. Until a lookup finds their tracks,
+			// they may be deleted, or be in another account. In doubt, they aren't uploaded.
+			_, err := tx.ExecContext(ctx, `INSERT INTO icloud_tracks (account, track_id, cloud_id, uploaded, tags, seen, base, presence, song_id)
+				SELECT ?1, icloud_id, 0, 1, '{}', '{}', '{}', 'unsure', id FROM songs WHERE icloud_id IS NOT NULL
+					AND icloud_id NOT IN (SELECT track_id FROM icloud_tracks)
+					AND id NOT IN (SELECT song_id FROM icloud_tracks WHERE account = ?1 AND song_id IS NOT NULL)`, account)
+			if err != nil {
+				return err
+			}
+		}
 		if err := saveUnready(ctx, tx, account, changes); err != nil {
 			return err
 		}
@@ -116,6 +133,26 @@ func (l *Library) SaveICloudChanges(ctx context.Context, account string, changes
 			ON CONFLICT (account) DO UPDATE SET revision = ?2`, account, changes.Revision)
 		return err
 	})
+}
+
+// forgetWrongAccounts drops the doubts about tracks in the other accounts: an ID is only in one
+// account, and this one has them.
+func forgetWrongAccounts(ctx context.Context, tx *sql.Tx, account string, tracks []models.ICloudTrack) error {
+	ids, err := json.Marshal(trackIDs(tracks))
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM icloud_tracks WHERE account != ? AND presence IN ('gone', 'unsure')
+		AND track_id IN (SELECT value FROM json_each(?))`, account, string(ids))
+	return err
+}
+
+func trackIDs(tracks []models.ICloudTrack) []string {
+	ids := make([]string, len(tracks))
+	for i, track := range tracks {
+		ids[i] = track.ID
+	}
+	return ids
 }
 
 // saveICloudTrack stores a track that Apple lists.
@@ -135,11 +172,7 @@ func saveICloudTrack(ctx context.Context, tx *sql.Tx, account string, track mode
 // missICloudTracks notes which tracks Apple doesn't list any more. That only says something
 // about a song: a track without one is forgotten.
 func missICloudTracks(ctx context.Context, tx *sql.Tx, account string, changes models.ICloudChanges) error {
-	listed := make([]string, len(changes.Tracks))
-	for i, track := range changes.Tracks {
-		listed[i] = track.ID
-	}
-	present, err := json.Marshal(listed)
+	present, err := json.Marshal(trackIDs(changes.Tracks))
 	if err != nil {
 		return err
 	}
@@ -210,7 +243,7 @@ func (l *Library) RemoveICloudDeletions(ctx context.Context, account string) (re
 		var linked, missing, deleted int
 		err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN presence IN ('unlisted', 'notfound') THEN 1 END),
 			COUNT(CASE WHEN presence = 'deleted' THEN 1 END)
-			FROM icloud_tracks WHERE account = ? AND song_id IS NOT NULL AND presence != 'gone'`, account).Scan(&linked, &missing, &deleted)
+			FROM icloud_tracks WHERE account = ? AND song_id IS NOT NULL AND presence NOT IN ('gone', 'unsure')`, account).Scan(&linked, &missing, &deleted)
 		if err != nil {
 			return err
 		}
@@ -318,8 +351,15 @@ func linkICloudSongs(ctx context.Context, tx *sql.Tx, account string) error {
 // the same name proves nothing.
 func (l *Library) LinkICloudSongsByName(ctx context.Context, account string) error {
 	return db.InTx(ctx, l.db, func(tx *sql.Tx) error {
-		tracks, err := icloudWork(ctx, tx, account, `uploaded = 1 AND song_id IS NULL AND seen IS NULL`)
+		const unlinked = `uploaded = 1 AND song_id IS NULL AND seen IS NULL`
+		tracks, err := icloudWork(ctx, tx, account, unlinked)
 		if err != nil || len(tracks) == 0 {
+			return err
+		}
+		if err := linkLostUploads(ctx, tx, account, tracks); err != nil {
+			return err
+		}
+		if tracks, err = icloudWork(ctx, tx, account, unlinked); err != nil {
 			return err
 		}
 		songs, err := songsByCredit(ctx, tx, account)
@@ -330,7 +370,7 @@ func (l *Library) LinkICloudSongsByName(ctx context.Context, account string) err
 		for _, track := range tracks {
 			var best *creditedSong
 			for _, song := range songs[creditKey(track.Tags.Title, track.Tags.Artist)] {
-				if distance := song.distance(track); !used[song.id] && distance < 2000 && (best == nil || distance < best.distance(track)) {
+				if distance := song.distance(track); !used[song.id] && distance < sameLength && (best == nil || distance < best.distance(track)) {
 					best = &song
 				}
 			}
@@ -350,6 +390,80 @@ func (l *Library) LinkICloudSongsByName(ctx context.Context, account string) err
 		}
 		return nil
 	})
+}
+
+// lostUpload is an upload whose answer didn't arrive.
+type lostUpload struct {
+	songID     int64
+	durationMS float64
+	seen       models.ICloudTags
+	base       models.ICloudEdit
+	others     []string
+}
+
+// looksLike compares only what tells songs apart. A song can lack its length.
+func (u lostUpload) looksLike(track models.ICloudTrack) bool {
+	return creditKey(u.seen.Title, u.seen.Artist) == creditKey(track.Tags.Title, track.Tags.Artist) &&
+		(u.durationMS == 0 || math.Abs(u.durationMS-float64(track.DurationMS)) < sameLength)
+}
+
+// linkLostUploads links the tracks that came from an upload whose answer was lost. A track that
+// looks like the song, and that wasn't there before the upload, is that upload.
+func linkLostUploads(ctx context.Context, tx *sql.Tx, account string, tracks []models.ICloudTrack) error {
+	type row struct {
+		lostUpload
+		seen, base, others string
+	}
+	uploads, err := queryAll(ctx, tx, func(r *row) []any { return []any{&r.songID, &r.durationMS, &r.seen, &r.base, &r.others} },
+		`SELECT song_id, duration_ms, seen, base, others FROM icloud_uploads WHERE account = ? ORDER BY id`, account)
+	if err != nil || len(uploads) == 0 {
+		return err
+	}
+	taken, err := queryAll(ctx, tx, func(id *string) []any { return []any{id} },
+		`SELECT icloud_id FROM songs WHERE icloud_id IS NOT NULL UNION SELECT track_id FROM icloud_deleted
+		 UNION SELECT track_id FROM icloud_tracks WHERE song_id IS NOT NULL OR seen IS NOT NULL OR uploaded = 0`)
+	if err != nil {
+		return err
+	}
+	isTaken := make(map[string]bool, len(taken))
+	for _, id := range taken {
+		isTaken[id] = true
+	}
+	var syncs bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM icloud_accounts WHERE account = ?)`, account).Scan(&syncs)
+	if err != nil {
+		return err
+	}
+	done := map[int64]bool{}
+	for _, r := range uploads {
+		upload := r.lostUpload
+		err := errors.Join(json.Unmarshal([]byte(r.seen), &upload.seen), json.Unmarshal([]byte(r.base), &upload.base),
+			json.Unmarshal([]byte(r.others), &upload.others))
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(tracks, func(track models.ICloudTrack) bool {
+			return !isTaken[track.ID] && !slices.Contains(upload.others, track.ID) && upload.looksLike(track)
+		})
+		if i < 0 || done[upload.songID] {
+			continue
+		}
+		track := tracks[i]
+		done[upload.songID], isTaken[track.ID] = true, true
+		if !syncs {
+			if err := saveICloudID(ctx, tx, account, track.ID, upload.songID); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := saveICloudTrack(ctx, tx, account, track); err != nil {
+			return err
+		}
+		if err := linkICloudTrack(ctx, tx, account, track.ID, upload.songID, upload.seen, upload.base); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // creditedSong is a song under one of its names.
@@ -376,7 +490,7 @@ func songsByCredit(ctx context.Context, tx *sql.Tx, account string) (map[string]
 		func(s *creditedSong) []any { return []any{&s.id, &s.name, &s.artist, &s.durationMS, &s.unlisted} },
 		`WITH candidates AS (
 			SELECT id, name, duration * 1000 AS ms,
-				EXISTS (SELECT 1 FROM icloud_tracks WHERE song_id = songs.id AND account = ?1 AND presence = 'unlisted') AS unlisted
+				EXISTS (SELECT 1 FROM icloud_tracks WHERE song_id = songs.id AND account = ?1 AND presence IN ('unlisted', 'unsure')) AS unlisted
 			FROM songs WHERE duration > 0
 				AND (synced = 1 OR COALESCE(apple_music_id, '') != '' OR icloud_id IS NOT NULL
 					OR EXISTS (SELECT 1 FROM icloud_tracks WHERE song_id = songs.id))
@@ -386,7 +500,7 @@ func songsByCredit(ctx context.Context, tx *sql.Tx, account string) (map[string]
 		 FROM candidates
 		 UNION
 		 SELECT id, t.seen ->> 'title', t.seen ->> 'artist', ms, unlisted
-		 FROM candidates JOIN icloud_tracks t ON t.song_id = candidates.id WHERE t.seen IS NOT NULL
+		 FROM candidates JOIN icloud_tracks t ON t.song_id = candidates.id WHERE t.seen ->> 'title' IS NOT NULL
 		 ORDER BY 1`, account)
 	if err != nil {
 		return nil, err
@@ -401,7 +515,8 @@ func songsByCredit(ctx context.Context, tx *sql.Tx, account string) (map[string]
 
 // linkKnownSong links a track to a song that is already here. Apple's values become the
 // baseline, so only edits from now on come down. What the song says is the other baseline if
-// all of it was pushed. Otherwise that is unknown, unless an earlier track of the song has one.
+// all of it was pushed. Otherwise that is only known for the fields that are equal, unless an
+// earlier track of the song has one.
 func linkKnownSong(ctx context.Context, tx *sql.Tx, account, trackID string, songID int64) error {
 	link, err := icloudLinkOf(ctx, tx, account, trackID)
 	if err != nil {
@@ -411,24 +526,26 @@ func linkKnownSong(ctx context.Context, tx *sql.Tx, account, trackID string, son
 	if err != nil {
 		return err
 	}
-	base := &local.ICloudTags
-	if !local.synced {
-		earlier, err := queryICloudLink(ctx, tx, `song_id = ? AND base IS NOT NULL ORDER BY account = ? DESC, rowid DESC LIMIT 1`, songID, account)
-		if err != nil {
-			return err
+	var base models.ICloudEdit
+	agreed := allFields &^ differences(local.ICloudTags, link.tags)
+	if local.synced {
+		agreed = allFields
+		if local.own.Album == "" && local.own.TrackNumber != link.tags.TrackNumber {
+			agreed &^= trackNumberField // The file, and so the upload, lacks the number then.
 		}
-		base = nil
-		if earlier != nil {
-			base = earlier.base
-		}
+	} else if earlier, err := queryICloudLink(ctx, tx, `song_id = ? AND base IS NOT NULL ORDER BY account = ? DESC, rowid DESC LIMIT 1`, songID, account); err != nil {
+		return err
+	} else if earlier != nil {
+		base = earlier.base
 	}
-	return linkICloudTrack(ctx, tx, account, trackID, songID, &link.tags, base)
+	agreed.copyTo(&base, local.own)
+	return linkICloudTrack(ctx, tx, account, trackID, songID, link.tags, base)
 }
 
 // linkICloudTrack makes a song and a track one. It is the only place that does. seen and base
 // are the values on which the two agree, in Apple's and in this app's words. The track takes
 // the place of the song's earlier one in the account, unless Apple still lists that.
-func linkICloudTrack(ctx context.Context, tx *sql.Tx, account, trackID string, songID int64, seen, base *models.ICloudTags) error {
+func linkICloudTrack(ctx context.Context, tx *sql.Tx, account, trackID string, songID int64, seen models.ICloudTags, base models.ICloudEdit) error {
 	_, err := tx.ExecContext(ctx, `UPDATE icloud_tracks SET song_id = ?1, uploaded = 1,
 		imported = MAX(imported, COALESCE((SELECT MAX(imported) FROM icloud_tracks WHERE account = ?2 AND song_id = ?1), 0))
 		WHERE account = ?2 AND track_id = ?3`, songID, account, trackID)
@@ -441,6 +558,9 @@ func linkICloudTrack(ctx context.Context, tx *sql.Tx, account, trackID string, s
 		return err
 	}
 	if err := saveBaselines(ctx, tx, account, trackID, seen, base); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM icloud_uploads WHERE account = ? AND song_id = ?`, account, songID); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE songs SET icloud_id = ? WHERE id = ?`, trackID, songID)
@@ -475,7 +595,7 @@ func icloudWork(ctx context.Context, q db.Querier, account, condition string, ar
 // that a full list lacks.
 func (l *Library) ICloudTracksToLookUp(ctx context.Context, account string) (ids []string, err error) {
 	tracks, err := icloudWork(ctx, l.db, account, `retry_at <= ? AND
-		(uploaded IS NULL AND presence = 'listed' OR song_id IS NOT NULL AND presence = 'unlisted')`, now())
+		(uploaded IS NULL AND presence = 'listed' OR song_id IS NOT NULL AND presence IN ('unlisted', 'unsure'))`, now())
 	for _, track := range tracks {
 		ids = append(ids, track.ID)
 	}
@@ -500,8 +620,9 @@ func (l *Library) SaveICloudLookups(ctx context.Context, account string, found m
 			// Only a doubt about a track turns into a deletion. One that is listed and not found
 			// was uploaded only just now.
 			_, err := tx.ExecContext(ctx, `UPDATE icloud_tracks SET uploaded = COALESCE(uploaded, ?1), error = NULL,
-				attempts = 0, retry_at = 0, presence = CASE WHEN presence = 'unlisted' THEN ?2 ELSE presence END
-				WHERE account = ?3 AND track_id = ?4 AND (presence = 'unlisted' OR ?1 IS NOT NULL)`,
+				attempts = 0, retry_at = 0, presence = CASE WHEN presence = 'unsure' AND ?2 = 'notfound' THEN 'gone'
+					WHEN presence IN ('unlisted', 'unsure') THEN ?2 ELSE presence END
+				WHERE account = ?3 AND track_id = ?4 AND (presence IN ('unlisted', 'unsure') OR ?1 IS NOT NULL)`,
 				uploaded, presenceOf(answer), account, trackID)
 			if err != nil {
 				return err
@@ -619,14 +740,14 @@ func (l *Library) ImportICloudTrack(ctx context.Context, account, trackID, filen
 		if err != nil {
 			return err
 		}
-		if err := moveToICloudAlbum(ctx, tx, song.ID, tags.Album, albumArtistIDs); err != nil {
+		if _, err := moveToICloudAlbum(ctx, tx, account, models.SongReadable{Song: song}, tags.Album, albumArtistIDs, 0); err != nil {
 			return err
 		}
 		values, err := songValuesOf(ctx, tx, song.ID)
 		if err != nil {
 			return err
 		}
-		if err := linkICloudTrack(ctx, tx, account, trackID, song.ID, &tags, &values.ICloudTags); err != nil {
+		if err := linkICloudTrack(ctx, tx, account, trackID, song.ID, tags, *allFields.edit(values.own)); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE icloud_tracks SET imported = 1 WHERE account = ? AND track_id = ?`, account, trackID); err != nil {

@@ -142,8 +142,8 @@ func (l *Library) GetSongsCount(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// UpdateSong replaces the song's full state: an omitted album or track number is cleared.
-// It returns nil and no error when the song doesn't exist.
+// UpdateSong changes only the fields that are set. Other artists can also move the song to
+// another album of the same name. It returns nil and no error when the song doesn't exist.
 func (l *Library) UpdateSong(ctx context.Context, in models.UpdateSongInput) (*models.SongReadable, error) {
 	var updated *models.SongReadable
 	err := db.InTx(ctx, l.db, func(tx *sql.Tx) error {
@@ -153,16 +153,26 @@ func (l *Library) UpdateSong(ctx context.Context, in models.UpdateSongInput) (*m
 			return err
 		}
 
-		albumID := in.AlbumID
-		if in.AlbumName != nil {
+		albumID, albumName, isSingle := current.AlbumID, in.AlbumName, deref(in.IsSingle)
+		if in.AlbumID != nil {
+			albumID = in.AlbumID
+		} else if album := current.Album; album != nil {
+			if albumName == nil && (in.ArtistIDs != nil || in.IsSingle != nil) {
+				albumName = &album.Name
+			}
+			if in.IsSingle == nil {
+				isSingle = album.IsSingle
+			}
+		}
+		if albumName != nil {
 			artistIDs := in.ArtistIDs
 			if artistIDs == nil {
 				artistIDs = artistIDsOf(current.Artists)
 			}
-			album, err := sameAlbum(ctx, tx, *current, *in.AlbumName, artistIDs, in.IsSingle)
+			album, err := sameAlbum(ctx, tx, *current, *albumName, artistIDs, isSingle)
 			if err == nil && album == nil {
-				album, err = resolveOrCreateAlbum(ctx, tx, *in.AlbumName, artistIDs,
-					models.AlbumResolutionOpts{IsSingle: in.IsSingle, InheritArtworkFromSongID: &in.ID})
+				album, err = resolveOrCreateAlbum(ctx, tx, *albumName, artistIDs,
+					models.AlbumResolutionOpts{IsSingle: isSingle, InheritArtworkFromSongID: &in.ID})
 			}
 			if err != nil {
 				return err
@@ -175,7 +185,8 @@ func (l *Library) UpdateSong(ctx context.Context, in models.UpdateSongInput) (*m
 
 		ts := now()
 		_, err = tx.ExecContext(ctx,
-			`UPDATE songs SET name = COALESCE(?, name), album_id = ?, track_number = ?, updated_at = ? WHERE id = ?`,
+			`UPDATE songs SET name = COALESCE(?, name), album_id = ?, track_number = NULLIF(COALESCE(?, track_number), 0),
+				updated_at = ? WHERE id = ?`,
 			in.Name, albumID, in.TrackNumber, ts, in.ID)
 		if err != nil {
 			return err

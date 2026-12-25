@@ -8,6 +8,7 @@
 	import { page } from '$app/state';
 	import type { AlbumSummary, FileUpload } from '$lib/ipc';
 	import { loadArtworkPreviewBlob } from '$lib/utils/artwork-preview';
+	import { changedFields } from '$lib/utils/changed-fields';
 	import { fileToUpload } from '$lib/utils/file-upload';
 	import { notifyTagWriteFailures } from '$lib/utils/tag-write-failures';
 
@@ -26,7 +27,7 @@
 	const initial = untrack(() => ({
 		name: album?.name ?? '',
 		artistIds: album?.artists.map((artist) => artist.id) ?? [],
-		year: album?.year ?? null,
+		year: album?.year ?? 0,
 		genre: album?.genre ?? ''
 	}));
 
@@ -34,7 +35,7 @@
 	let storedArtwork = $state<Blob | null>(null);
 	let name = $state(initial.name);
 	let selectedArtistIds = $state([...initial.artistIds]);
-	let year = $state(initial.year);
+	let year = $state(album?.year ?? null);
 	let genre = $state(initial.genre);
 
 	$effect(() => {
@@ -58,11 +59,12 @@
 		file = files[0];
 	};
 
+	const edits = $derived(
+		changedFields(initial, { name, artistIds: selectedArtistIds, year: year ?? 0, genre })
+	);
+
 	// Don't rewrite the album's files when nothing changed.
-	const beforeSubmit = (): boolean => {
-		const current = { name, artistIds: selectedArtistIds, year, genre };
-		return !album || file !== null || JSON.stringify(current) !== JSON.stringify(initial);
-	};
+	const beforeSubmit = (): boolean => !album || file !== null || Object.keys(edits).length > 0;
 
 	async function handleSubmit(): Promise<void> {
 		// Read the file first, so a read failure can't leave a saved album without its art.
@@ -79,13 +81,7 @@
 		let albumId: number;
 		if (album) {
 			albumId = album.id;
-			await ipcActions.updateAlbum({
-				id: albumId,
-				name,
-				year: year ?? undefined,
-				genre: genre || undefined,
-				artistIds: selectedArtistIds
-			});
+			await ipcActions.updateAlbum({ id: albumId, ...edits });
 		} else {
 			const newAlbum = await ipcActions.createAlbum({
 				name,

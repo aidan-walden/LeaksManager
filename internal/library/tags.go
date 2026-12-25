@@ -35,8 +35,10 @@ func effectiveAlbumName(ctx context.Context, q db.Querier, song models.SongReada
 	if err != nil || settings == nil || !settings.AutomaticallyMakeSingles {
 		return "", err
 	}
-	return song.Name + " - Single", nil
+	return singleName(song.Name), nil
 }
+
+func singleName(title string) string { return title + " - Single" }
 
 // SongTags returns the tags a song should carry and the full path of its audio file.
 func (l *Library) SongTags(ctx context.Context, songID int64) (tags metadata.Tags, fullPath string, err error) {
@@ -44,6 +46,10 @@ func (l *Library) SongTags(ctx context.Context, songID int64) (tags metadata.Tag
 	if err != nil {
 		return tags, "", err
 	}
+	return l.songTags(ctx, values)
+}
+
+func (l *Library) songTags(ctx context.Context, values songValues) (tags metadata.Tags, fullPath string, err error) {
 	song, album := values.song, deref(values.song.Album)
 	if fullPath, err = storage.StaticFilePath(l.staticPath, song.Filepath); err != nil {
 		return tags, "", err
@@ -102,11 +108,15 @@ func (l *Library) writeSongTags(ctx context.Context, songID int64, clearAlbumTag
 	lock.Lock()
 	defer lock.Unlock()
 
-	tags, fullPath, err := l.SongTags(ctx, songID)
+	values, err := songValuesOf(ctx, l.db, songID)
 	if err != nil {
 		return err
 	}
-	if err := l.keepCredits(ctx, songID, &tags); err != nil {
+	tags, fullPath, err := l.songTags(ctx, values)
+	if err != nil {
+		return err
+	}
+	if err := keepCredits(ctx, l.db, values, &tags); err != nil {
 		return err
 	}
 	tags.ClearAlbumTags = clearAlbumTags

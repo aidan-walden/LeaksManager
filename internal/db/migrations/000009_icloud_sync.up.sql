@@ -22,15 +22,18 @@ CREATE TABLE icloud_tracks (
     -- Both sides at the last moment that they agreed: seen is what Apple said, and base what
     -- the song said. They are written differently, so one can't stand in for the other. An
     -- edit in Apple Music is a difference between tags and seen, and an edit here one between
-    -- the song and base. seen is NULL if there never was a local song, and base is NULL if
-    -- nobody knows which of the song's values Apple already has.
+    -- the song and base. seen is NULL if there never was a local song.
     seen TEXT,
+    -- Only what the song itself said: a value that the app made up from others, such as the
+    -- album artist of a song without an album, is blank. A key is missing if nobody knows
+    -- whether Apple has the song's value.
     base TEXT,
     -- listed:   Apple's library has it
     -- unlisted: a full list lacks it, which can be a mistake
     -- notfound: and Apple doesn't find it by its ID either
     -- deleted:  Apple says that it was deleted
     -- gone:     deleted, and its song stays here. It is never uploaded again by itself.
+    -- unsure:   a song has this ID from before the sync was on, and no list ever had it
     presence TEXT NOT NULL DEFAULT 'listed',
     duration_ms INTEGER NOT NULL DEFAULT 0,
     song_id INTEGER REFERENCES songs(id) ON DELETE SET NULL,
@@ -59,6 +62,25 @@ CREATE TABLE icloud_unready (
 -- are unique across accounts.
 CREATE TABLE icloud_deleted (
     track_id TEXT PRIMARY KEY NOT NULL
+);
+
+-- Uploads that were started and whose answer didn't arrive yet, or never did. Apple may have
+-- the song, so look for it before uploading it again.
+CREATE TABLE icloud_uploads (
+    id INTEGER PRIMARY KEY,
+    account TEXT NOT NULL,
+    song_id INTEGER REFERENCES songs(id) ON DELETE SET NULL,
+    duration_ms INTEGER NOT NULL,
+    -- What was sent: seen and base of the track, if there is one.
+    seen TEXT NOT NULL,
+    base TEXT NOT NULL,
+    -- The tracks that looked the same before, as a JSON list of IDs. They are other songs.
+    others TEXT NOT NULL
+);
+
+-- Albums that the sync created. It deletes one again when it moves the last song out of it.
+CREATE TABLE icloud_albums (
+    album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE
 );
 
 -- BEFORE, because the foreign key above clears song_id with the delete.

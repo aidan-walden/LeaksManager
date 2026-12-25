@@ -75,7 +75,7 @@ func (f fixture) setHere(songID int64, field, value string) {
 		if ids, err = artistIDsByCredit(f.ctx, tx, icloudSong.AlbumArtist); err != nil {
 			return err
 		}
-		return moveToICloudAlbum(f.ctx, tx, songID, value, ids)
+		return setAlbum(f, tx, songID, value, ids)
 	}))
 }
 
@@ -86,7 +86,7 @@ func (f fixture) here(songID int64) models.ICloudTags {
 	return values.ICloudTags
 }
 
-func fieldsOf(edit models.ICloudEdit) (names []string) {
+func sentFields(edit models.ICloudEdit) (names []string) {
 	for name, sent := range map[string]bool{"title": edit.Title != nil, "artist": edit.Artist != nil, "album": edit.Album != nil,
 		"albumArtist": edit.AlbumArtist != nil, "genre": edit.Genre != nil, "composer": edit.Composer != nil,
 		"year": edit.Year != nil, "trackNumber": edit.TrackNumber != nil} {
@@ -167,7 +167,7 @@ func TestMerge(t *testing.T) {
 					push, err := f.PrepareICloudPush(f.ctx, testAccount, id)
 					noErr(t, err)
 					sent := map[string]bool{}
-					for _, name := range fieldsOf(*push.Edit) {
+					for _, name := range sentFields(*push.Edit) {
 						sent[name] = true
 					}
 					equal(t, "sent", sent[field.name], tc.sent)
@@ -188,7 +188,7 @@ func TestMerge(t *testing.T) {
 }
 
 // Some values follow from others. They must not reach Apple Music just because the user
-// edited something else.
+// edited something else, but they do if the user edited what they come from.
 func TestDerivedValuesAreNotEdits(t *testing.T) {
 	for name, tc := range map[string]struct {
 		track func(*models.ICloudTags)
@@ -218,15 +218,25 @@ func TestDerivedValuesAreNotEdits(t *testing.T) {
 		"genre of the album": {
 			func(tags *models.ICloudTags) { tags.Genre = "" },
 			func(f fixture, id int64) {
-				f.exec(`UPDATE albums SET genre = 'Jazz'`)
-				f.setHere(id, "year", "1999")
+				noErr(f.t, f.UpdateAlbum(f.ctx, models.UpdateAlbumInput{ID: *f.readable(id).AlbumID, Genre: ptr("Jazz"), Year: ptr(2001)}))
+				f.setHere(id, "trackNumber", "9")
 			},
-			models.ICloudEdit{Year: ptr(1999)},
+			models.ICloudEdit{Genre: ptr("Jazz"), TrackNumber: ptr(9)},
 		},
 		"album removed": {
 			func(tags *models.ICloudTags) { tags.Artist = "A, B"; tags.AlbumArtist = "A" },
 			func(f fixture, id int64) { f.setHere(id, "album", "") },
-			models.ICloudEdit{Album: ptr("")},
+			models.ICloudEdit{Album: ptr(""), AlbumArtist: ptr("A, B")},
+		},
+		"album artist that is the artist": {
+			func(tags *models.ICloudTags) { tags.Album, tags.AlbumArtist = "", "Artist" },
+			func(f fixture, id int64) { f.setHere(id, "artist", "Someone") },
+			models.ICloudEdit{Artist: ptr("Someone"), AlbumArtist: ptr("Someone")},
+		},
+		"album artist that isn't the artist": {
+			func(tags *models.ICloudTags) { tags.Album, tags.AlbumArtist = "", "Various" },
+			func(f fixture, id int64) { f.setHere(id, "artist", "Someone") },
+			models.ICloudEdit{Artist: ptr("Someone")},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -241,19 +251,15 @@ func TestDerivedValuesAreNotEdits(t *testing.T) {
 	}
 }
 
-// The form sends all of a song's values, so most of them are no edits.
 func TestSavingTheFormMovesNoSongToAnotherAlbum(t *testing.T) {
 	f := newFixture(t)
 	id := f.importTracks(remoteTrack(1, func(tags *models.ICloudTags) { tags.Artist, tags.AlbumArtist = "A feat. B", "A" }))[0]
 	song := f.readable(id)
-	in := models.UpdateSongInput{ID: id, Name: ptr("New"), AlbumName: &song.Album.Name, TrackNumber: song.TrackNumber, ArtistIDs: artistIDsOf(song.Artists)}
-	f.update(in)
+	f.update(models.UpdateSongInput{ID: id, Name: ptr("New"), AlbumName: &song.Album.Name})
 	equal(t, "album after a new title", f.readable(id).Album.ID, song.Album.ID)
-	in.ArtistIDs = append(in.ArtistIDs, f.artist("C"))
-	f.update(in)
+	f.update(models.UpdateSongInput{ID: id, ArtistIDs: append(artistIDsOf(song.Artists), f.artist("C"))})
 	equal(t, "album after another guest", f.readable(id).Album.ID, song.Album.ID)
-	in.ArtistIDs = []int64{f.artist("D")}
-	f.update(in)
+	f.update(models.UpdateSongInput{ID: id, ArtistIDs: []int64{f.artist("D")}})
 	equal(t, "another artist has another album", f.readable(id).Album.ID != song.Album.ID, true)
 }
 
@@ -268,30 +274,213 @@ func TestTheFileKeepsApplesCredit(t *testing.T) {
 	equal(t, "artist after an edit", *f.fileTags(id).Artist, "Simon")
 	tags, _, err := f.SongTags(f.ctx, id)
 	noErr(t, err)
-	noErr(t, f.keepCredits(f.ctx, id, &tags))
+	values, err := songValuesOf(f.ctx, f.db, id)
+	noErr(t, err)
+	noErr(t, keepCredits(f.ctx, f.db, values, &tags))
 	equal(t, "album artist after an edit of the artist", tags.AlbumArtist, "Simon & Garfunkel")
 }
 
-// Nobody knows which values of a song from before the sync Apple has, so all are sent.
+// Nobody knows which values of a song from before the sync Apple has, except for the equal ones.
 func TestASongWithoutABaseline(t *testing.T) {
 	f := newFixture(t)
-	song := f.song(models.CreateSongInput{Name: "Mine", ArtistIDs: []int64{f.artist("Artist")}, Filepath: "uploads/songs/a.mp3"})
-	noErr(t, os.WriteFile(f.staticPath+"/uploads/songs/a.mp3", testdata(t, "app-tagged.mp3"), 0o644))
+	album := f.album("Album", f.artist("Artist"))
+	song := f.song(models.CreateSongInput{Name: "Mine", ArtistIDs: []int64{f.artist("Artist")}, AlbumID: &album, Genre: ptr("Rap"), Year: ptr(1999)})
 	f.exec(`UPDATE songs SET icloud_id = 'i.1' WHERE id = ?`, song)
 	push, err := f.PrepareICloudPush(f.ctx, testAccount, song)
 	noErr(t, err)
-	equal(t, "before the sync", push, models.ICloudPush{ID: "i.1", Values: f.here(song), ChangeCount: f.readable(song).ChangeCount})
+	equal(t, "before the sync", push, models.ICloudPush{ID: "i.1", Values: f.here(song), Base: *allFields.edit(f.here(song)),
+		ChangeCount: f.readable(song).ChangeCount})
 
 	track := remoteTrack(1, nil)
 	f.saveFull(track)
 	noErr(t, f.LinkICloudSongs(f.ctx, testAccount))
 	equal(t, "changed", f.edit(track), false)
-	push, err = f.PrepareICloudPush(f.ctx, testAccount, song)
-	noErr(t, err)
-	equal(t, "after linking", push.Edit == nil && push.Known, true)
-	noErr(t, f.MarkSongUploaded(f.ctx, testAccount, song, track, push))
-	f.setHere(song, "year", "1999")
-	push, err = f.PrepareICloudPush(f.ctx, testAccount, song)
-	noErr(t, err)
-	equal(t, "after a push", *push.Edit, models.ICloudEdit{Year: ptr(1999)})
+	track.Tags.Genre, track.Tags.Year = "Disco", 2002
+	equal(t, "changed by an edit there", f.edit(track), true)
+	equal(t, "genre, which was equal", *f.readable(song).Genre, "Disco")
+	equal(t, "sent", f.push(&track, song), models.ICloudEdit{Title: ptr("Mine"), Year: ptr(1999)})
+	f.setHere(song, "year", "2000")
+	equal(t, "sent later", f.push(&track, song), models.ICloudEdit{Year: ptr(2000)})
+}
+
+// push does what a sync does with a song that Apple has. It returns what was sent.
+func (f fixture) push(track *models.ICloudTrack, songID int64) models.ICloudEdit {
+	f.t.Helper()
+	push, err := f.PrepareICloudPush(f.ctx, testAccount, songID)
+	noErr(f.t, err)
+	push.Edit.Apply(&track.Tags)
+	noErr(f.t, f.MarkSongUploaded(f.ctx, testAccount, songID, *track, push))
+	equal(f.t, "unsynced after a push", f.unsynced(), []int64{})
+	return *push.Edit
+}
+
+// A value that the app made up is no value of the song, so a later one of its own is an edit.
+func TestAnAlbumOfItsOwnReachesApple(t *testing.T) {
+	f := newFixture(t)
+	various := remoteTrack(1, func(tags *models.ICloudTags) { tags.AlbumArtist = "Various" })
+	loose := remoteTrack(2, func(tags *models.ICloudTags) { tags.Album, tags.AlbumArtist = "", "Various" })
+	ids := f.importTracks(various, loose)
+	f.update(models.UpdateSongInput{ID: ids[0], AlbumName: ptr("")})
+	f.push(&various, ids[0])
+	for i, track := range []*models.ICloudTrack{&various, &loose} {
+		f.update(models.UpdateSongInput{ID: ids[i], AlbumName: ptr("Solo")})
+		f.push(track, ids[i])
+		equal(t, "track", track.Tags, f.here(ids[i]))
+		equal(t, "album artist", track.Tags.AlbumArtist, "Artist")
+		equal(t, "sent again", f.push(track, ids[i]), models.ICloudEdit{})
+	}
+}
+
+func TestTheSinglesSettingIsNoEdit(t *testing.T) {
+	f := newFixture(t)
+	f.makeSingles(true)
+	track := remoteTrack(1, func(tags *models.ICloudTags) { tags.Album = "" })
+	id := f.importTracks(track)[0]
+	f.makeSingles(false)
+	track.Tags.Album = "Their Album"
+	equal(t, "changed", f.edit(track), true)
+	equal(t, "album here", f.here(id).Album, "Their Album")
+	f.setHere(id, "title", "New")
+	equal(t, "sent", f.push(&track, id), models.ICloudEdit{Title: ptr("New")})
+}
+
+func TestARemovedAlbumBecomesASingle(t *testing.T) {
+	f := newFixture(t)
+	f.makeSingles(true)
+	f.album("Album", f.artist("Artist"))
+	track := remoteTrack(1, func(tags *models.ICloudTags) { tags.Album = "ALBUM" }) // the same one, but for the case
+	id := f.importTracks(track)[0]
+	f.update(models.UpdateSongInput{ID: id, AlbumName: ptr("")})
+	equal(t, "sent", f.push(&track, id), models.ICloudEdit{Album: ptr("Song 1 - Single")})
+	f.setHere(id, "title", "New")
+	equal(t, "sent with a new title", f.push(&track, id), models.ICloudEdit{Title: ptr("New"), Album: ptr("New - Single")})
+	// An edit of the album artist there doesn't make the single an album here.
+	track.Tags.AlbumArtist = "Various"
+	f.edit(track)
+	equal(t, "album", f.readable(id).Album, (*models.Album)(nil))
+}
+
+func TestAlbumGenreIsPushed(t *testing.T) {
+	f := newFixture(t)
+	track := remoteTrack(1, func(tags *models.ICloudTags) { tags.Genre = "" })
+	id := f.importTracks(track)[0]
+	album := *f.readable(id).AlbumID
+	for _, genre := range []string{"Jazz", "Blues", ""} {
+		noErr(t, f.UpdateAlbum(f.ctx, models.UpdateAlbumInput{ID: album, Genre: &genre, Year: ptr(1999)}))
+		equal(t, "sent", f.push(&track, id), models.ICloudEdit{Genre: &genre})
+	}
+
+	// A song that comes into such an album isn't edited by that.
+	noErr(t, f.UpdateAlbum(f.ctx, models.UpdateAlbumInput{ID: album, Genre: ptr("Soul")}))
+	f.push(&track, id)
+	other := remoteTrack(2, func(tags *models.ICloudTags) { tags.Genre = "" })
+	otherID := f.importTracks(track, other)[1]
+	equal(t, "genre of a new song", f.here(otherID).Genre, "Soul")
+	equal(t, "unsynced", f.unsynced(), []int64{})
+	f.setHere(otherID, "title", "New")
+	equal(t, "sent", f.push(&other, otherID), models.ICloudEdit{Title: ptr("New")})
+}
+
+func TestAlbumEditedInAppleMusic(t *testing.T) {
+	setup := func(t *testing.T) (f fixture, tracks []models.ICloudTrack, ids []int64, album models.Album) {
+		f = newFixture(t)
+		for n := range 3 {
+			tracks = append(tracks, remoteTrack(n+1, func(tags *models.ICloudTags) { tags.Genre = "" }))
+		}
+		ids = f.importTracks(tracks...)
+		noErr(t, os.WriteFile(f.staticPath+"/uploads/artwork/x.png", testdata(t, "cover.png"), 0o644))
+		f.exec(`UPDATE songs SET artwork_path = NULL`)
+		f.exec(`UPDATE albums SET artwork_path = 'uploads/artwork/x.png', genre = 'Jazz', year = 1999`)
+		f.markAllSynced()
+		for i := range tracks {
+			f.push(&tracks[i], ids[i])
+		}
+		return f, tracks, ids, *f.readable(ids[0]).Album
+	}
+	albums := func(f fixture) int { return f.int(`SELECT COUNT(*) FROM albums`) }
+
+	t.Run("all of it", func(t *testing.T) {
+		f, tracks, ids, album := setup(t)
+		f.setHere(ids[2], "title", "Mine")
+		for i := range tracks {
+			tracks[i].Tags.Album, tracks[i].Tags.AlbumArtist = "Renamed", "Simon & Garfunkel"
+		}
+		noErr(t, f.save(testAccount, models.ICloudChanges{Tracks: tracks}))
+		changed, err := f.UpdateFromICloud(f.ctx, testAccount, tracks[0].ID)
+		noErr(t, err)
+		equal(t, "changed", changed, true)
+		album.Name = "Renamed"
+		for i, id := range ids {
+			got := *f.readable(id).Album
+			got.UpdatedAt = album.UpdatedAt
+			equal(t, "album", got, album)
+			equal(t, "album artist", f.here(id).AlbumArtist, "Simon, Garfunkel")
+			equal(t, "changed by the others", f.edit(tracks[i]), false)
+			equal(t, "album in the file", *f.fileTags(id).Album, "Renamed")
+		}
+		equal(t, "unsynced", f.unsynced(), ids[2:])
+		equal(t, "sent", f.push(&tracks[2], ids[2]), models.ICloudEdit{Title: ptr("Mine")})
+		equal(t, "albums", albums(f), 1)
+	})
+
+	t.Run("one song after the other", func(t *testing.T) {
+		f, tracks, ids, album := setup(t)
+		for i := range tracks {
+			tracks[i].Tags.Album = "Renamed"
+			equal(t, "changed", f.edit(tracks[i]), true)
+			got := *f.readable(ids[i]).Album
+			equal(t, "genre, year and artwork", []any{got.Genre, got.Year, got.ArtworkPath}, []any{album.Genre, album.Year, album.ArtworkPath})
+			equal(t, "albums", albums(f), []int{2, 2, 1}[i])
+		}
+		equal(t, "unsynced", f.unsynced(), []int64{})
+	})
+
+	t.Run("to one with another genre", func(t *testing.T) {
+		f, tracks, ids, _ := setup(t)
+		other := f.album("Other", f.readable(ids[0]).Artists[0].ID)
+		f.exec(`UPDATE albums SET genre = 'Blues' WHERE id = ?`, other)
+		tracks[0].Tags.Album = "Other"
+		f.edit(tracks[0])
+		equal(t, "genre", f.here(ids[0]).Genre, "Jazz")
+		equal(t, "unsynced", f.unsynced(), []int64{})
+		equal(t, "sent", f.push(&tracks[0], ids[0]), models.ICloudEdit{})
+	})
+
+	t.Run("an album of the user stays", func(t *testing.T) {
+		f, tracks, ids, _ := setup(t)
+		f.exec(`DELETE FROM icloud_albums`)
+		f.album("Renamed", f.readable(ids[0]).Artists[0].ID)
+		for i := range tracks {
+			tracks[i].Tags.Album = "Renamed"
+			f.edit(tracks[i])
+		}
+		equal(t, "songs", f.int(`SELECT COUNT(*) FROM songs WHERE album_id = ?`, *f.readable(ids[0]).AlbumID), 3)
+		equal(t, "albums", albums(f), 2)
+	})
+
+	t.Run("a song that isn't in Apple Music", func(t *testing.T) {
+		f, tracks, ids, album := setup(t)
+		mine := f.song(models.CreateSongInput{Name: "Mine", AlbumID: &album.ID})
+		for i := range tracks {
+			tracks[i].Tags.Album = "Renamed"
+		}
+		noErr(t, f.save(testAccount, models.ICloudChanges{Tracks: tracks}))
+		f.edit(tracks[0])
+		equal(t, "my song's album", f.readable(mine).Album.Name, "Album")
+		equal(t, "the other's", f.readable(ids[0]).Album.Name, "Renamed")
+	})
+}
+
+// setAlbum puts a song in an album by its name and artists.
+func setAlbum(f fixture, tx *sql.Tx, songID int64, name string, artistIDs []int64) error {
+	album, err := resolveOrCreateAlbum(f.ctx, tx, name, artistIDs, models.AlbumResolutionOpts{})
+	if err != nil {
+		return err
+	}
+	var albumID *int64
+	if album != nil {
+		albumID = &album.ID
+	}
+	_, err = tx.ExecContext(f.ctx, `UPDATE songs SET album_id = ? WHERE id = ?`, albumID, songID)
+	return err
 }

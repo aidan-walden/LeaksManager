@@ -47,6 +47,8 @@ type Song struct {
 	InMusicApp bool
 	Path       string
 	Tags       metadata.Tags
+	// BeforeUpload runs only if the song has no track, right before it gets one.
+	BeforeUpload func() error
 }
 
 // Library is the user's iCloud Music Library during one sync.
@@ -102,6 +104,11 @@ func (l *Library) Push(ctx context.Context, song Song) (track models.ICloudTrack
 	req, err := newUpload(song)
 	if err != nil {
 		return models.ICloudTrack{}, false, err
+	}
+	if song.BeforeUpload != nil {
+		if err := song.BeforeUpload(); err != nil {
+			return models.ICloudTrack{}, false, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()

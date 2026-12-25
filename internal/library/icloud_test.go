@@ -591,3 +591,66 @@ func TestUploadSongAgain(t *testing.T) {
 	noErr(t, err)
 	equal(t, "push", push.ID == "" && !push.Known && push.Edit == nil, true)
 }
+
+// The full list lacks a song that was pushed before the sync was on.
+func TestDeletedBeforeTheSyncWasOn(t *testing.T) {
+	f := newFixture(t)
+	add := func(name, icloudID string) int64 {
+		id := f.song(models.CreateSongInput{Name: name, ArtistIDs: []int64{f.artist("Artist")}, Duration: ptr(1.0)})
+		f.exec(`UPDATE songs SET icloud_id = ?, synced = 1 WHERE id = ?`, icloudID, id)
+		return id
+	}
+	missing, late := add("Missing", "i.1"), add("Late", "i.2")
+	for i := range 10 {
+		add(fmt.Sprintf("In another account %d", i), fmt.Sprintf("i.other%d", i))
+	}
+	f.saveFull(remoteTrack(9, nil))
+	noErr(t, f.LinkICloudSongs(f.ctx, testAccount))
+	f.setHere(missing, "title", "Edited")
+	push, err := f.PrepareICloudPush(f.ctx, testAccount, missing)
+	noErr(t, err)
+	equal(t, "known, so it isn't uploaded", push.Known, true)
+
+	todo, err := f.ICloudTracksToLookUp(f.ctx, testAccount)
+	noErr(t, err)
+	equal(t, "to look up", len(todo), 13)
+	f.lookUp(testAccount, models.ICloudUploaded, "i.2", "i.9")
+	removed, err := f.settle(testAccount) // Many are missing, but nobody expected them.
+	noErr(t, err)
+	equal(t, "removed", removed, 0)
+	equal(t, "deleted in Apple Music", f.readable(missing).DeletedInAppleMusic, true)
+	equal(t, "found", f.readable(late).DeletedInAppleMusic, false)
+	equal(t, "unsynced", f.unsynced(), []int64{})
+
+	// The other account knows better.
+	noErr(t, f.RefreshICloudTracks(f.ctx, "account-b", []models.ICloudTrack{{ID: "i.other3"}}))
+	equal(t, "gone", f.int(`SELECT COUNT(*) FROM icloud_tracks WHERE presence = 'gone'`), 10)
+
+	// Once Apple lists the one that it found, both sides are compared.
+	track := remoteTrack(2, nil)
+	f.edit(track)
+	equal(t, "name", f.readable(late).Name, "Late")
+	noErr(t, f.UploadSongAgain(f.ctx, missing))
+	equal(t, "unsynced after the user asked", f.unsynced(), []int64{missing})
+}
+
+// Two tracks look like the song whose upload got no answer. Only one is from after it.
+func TestALostUploadIsNotAnOlderTrack(t *testing.T) {
+	f := newFixture(t)
+	id := f.song(models.CreateSongInput{Name: "Song 1", ArtistIDs: []int64{f.artist("Artist")}, Duration: ptr(1.0)})
+	official, uploaded := remoteTrack(1, nil), remoteTrack(1, nil)
+	uploaded.ID, uploaded.CloudID = "i.2", 2
+	upload := func(tracks ...models.ICloudTrack) {
+		t.Helper()
+		push, err := f.PrepareICloudPush(f.ctx, "account-b", id)
+		noErr(t, err)
+		equal(t, "push", push.ID, "")
+		noErr(t, f.StartICloudUpload(f.ctx, "account-b", id, push, tracks))
+	}
+	upload(official)
+	noErr(t, f.RefreshICloudTracks(f.ctx, "account-b", []models.ICloudTrack{official}))
+	upload(official, uploaded) // It must not take its own first attempt for another song.
+	noErr(t, f.RefreshICloudTracks(f.ctx, "account-b", []models.ICloudTrack{official, uploaded}))
+	equal(t, "iCloud ID", f.readable(id).ICloudID, ptr("i.2"))
+	equal(t, "uploads left", f.int(`SELECT COUNT(*) FROM icloud_uploads`), 0)
+}

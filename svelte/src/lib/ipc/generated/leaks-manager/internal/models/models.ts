@@ -640,12 +640,16 @@ export enum SyncStatus {
     SyncUpdated = "updated",
 };
 
+/**
+ * UpdateAlbumInput has only what the user changed. An omitted field stays as it is, and a
+ * blank genre or a year of 0 clears it.
+ */
 export interface UpdateAlbumInput {
     "id": number;
     "name"?: string | null;
     "year"?: number | null;
     "genre"?: string | null;
-    "artistIds": number[] | null;
+    "artistIds"?: number[] | null;
 }
 
 export interface UpdateProducerInput {
@@ -661,23 +665,20 @@ export interface UpdateSettingsInput {
     "automaticallyMakeSingles"?: boolean | null;
 }
 
+/**
+ * UpdateSongInput has only what the user changed, because the sync from iCloud can change the
+ * rest while a form is open. An omitted field stays as it is. A blank album name, a track
+ * number of 0 and an empty list clear theirs.
+ */
 export interface UpdateSongInput {
     "id": number;
     "name"?: string | null;
     "albumId"?: number | null;
     "albumName"?: string | null;
-
-    /**
-     * nil leaves the links alone; [] clears them
-     */
-    "artistIds": number[] | null;
-
-    /**
-     * nil leaves the links alone; [] clears them
-     */
-    "producerIds": number[] | null;
+    "artistIds"?: number[] | null;
+    "producerIds"?: number[] | null;
     "trackNumber"?: number | null;
-    "isSingle"?: boolean;
+    "isSingle"?: boolean | null;
 }
 
 export interface UploadAndExtractResult {

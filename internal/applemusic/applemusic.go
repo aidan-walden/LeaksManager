@@ -38,6 +38,7 @@ type Library interface {
 	SongTags(ctx context.Context, songID int64) (tags metadata.Tags, fullPath string, err error)
 	RefreshICloudTracks(ctx context.Context, account string, tracks []models.ICloudTrack) error
 	PrepareICloudPush(ctx context.Context, account string, songID int64) (models.ICloudPush, error)
+	StartICloudUpload(ctx context.Context, account string, songID int64, push models.ICloudPush, tracks []models.ICloudTrack) error
 	MarkSongUploaded(ctx context.Context, account string, songID int64, track models.ICloudTrack, push models.ICloudPush) error
 	MissICloudSong(ctx context.Context, account, trackID string) error
 }
@@ -234,8 +235,16 @@ func (s *Syncer) pushToCloud(ctx context.Context, cloud CloudLibrary, song *mode
 	if err != nil {
 		return "", false, fmt.Errorf("Failed to load song details: %w", err)
 	}
+	if tags.TrackNumber != push.Values.TrackNumber {
+		// For a song without an album, the file has no number, or that of a single. In Apple
+		// Music it keeps its own, as the sync to the app would otherwise take that for an edit.
+		tags.TrackNumber, tags.TrackTotal = push.Values.TrackNumber, 0
+	}
 	track, added, err := cloud.Push(ctx, icloud.Song{
 		ID: push.ID, Known: push.Known, Edit: push.Edit, InMusicApp: deref(song.AppleMusicID) != "", Path: path, Tags: tags,
+		BeforeUpload: func() error {
+			return s.Library.StartICloudUpload(ctx, cloud.Account(), song.ID, push, cloud.Tracks())
+		},
 	})
 	if errors.Is(err, icloud.ErrMissing) {
 		return "", false, errors.Join(err, s.Library.MissICloudSong(ctx, cloud.Account(), push.ID))

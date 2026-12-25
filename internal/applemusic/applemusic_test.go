@@ -94,6 +94,10 @@ func (f *fake) MarkSongUploaded(_ context.Context, _ string, id int64, track mod
 	return f.call("upload mark")
 }
 
+func (f *fake) StartICloudUpload(_ context.Context, _ string, _ int64, _ models.ICloudPush, tracks []models.ICloudTrack) error {
+	return f.call(fmt.Sprintf("start upload %d", len(tracks)))
+}
+
 func (f *fake) MissICloudSong(_ context.Context, account, trackID string) error {
 	return f.call("missing " + account + " " + trackID)
 }
@@ -204,6 +208,12 @@ func (c *fakeCloud) Account() string { return "a" }
 func (c *fakeCloud) Tracks() []models.ICloudTrack { return make([]models.ICloudTrack, 3) }
 
 func (c *fakeCloud) Push(_ context.Context, song icloud.Song) (models.ICloudTrack, bool, error) {
+	if song.ID == "" {
+		if err := song.BeforeUpload(); err != nil {
+			return models.ICloudTrack{}, false, err
+		}
+	}
+	song.BeforeUpload = nil // so that songs can be compared
 	c.pushed = append(c.pushed, song)
 	return models.ICloudTrack{ID: "i.1"}, song.ID == "", c.err
 }
@@ -223,7 +233,7 @@ func TestUnofficialSDKUploadsWithoutTheMusicApp(t *testing.T) {
 	}
 	wantEqual(t, "added", result.AddedCount, 1)
 	wantEqual(t, "updated", result.UpdatedCount, 1)
-	wantEqual(t, "calls", f.calls, []string{"refresh 3", "tags", "prepare", "upload mark", "tags", "prepare", "upload mark"})
+	wantEqual(t, "calls", f.calls, []string{"refresh 3", "tags", "prepare", "start upload 3", "upload mark", "tags", "prepare", "upload mark"})
 	wantEqual(t, "uploaded", f.uploaded, map[int64]string{1: "i.1", 2: "i.1"})
 	tags := metadata.Tags{Title: "Song"}
 	wantEqual(t, "pushed", cloud.pushed, []icloud.Song{

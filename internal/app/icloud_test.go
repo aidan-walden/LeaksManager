@@ -323,19 +323,10 @@ func (a *syncedApp) names() (names []string) {
 	return names
 }
 
-// save sends what the song form sends, with the changes.
+// save sends what the song form sends: only what the user changed.
 func (a *syncedApp) save(song models.SongReadable, change func(*models.UpdateSongInput)) {
 	a.t.Helper()
-	in := models.UpdateSongInput{ID: song.ID, Name: &song.Name, TrackNumber: song.TrackNumber, ArtistIDs: []int64{}, ProducerIDs: []int64{}}
-	for _, artist := range song.Artists {
-		in.ArtistIDs = append(in.ArtistIDs, artist.ID)
-	}
-	for _, producer := range song.Producers {
-		in.ProducerIDs = append(in.ProducerIDs, producer.ID)
-	}
-	if song.Album != nil {
-		in.AlbumName, in.IsSingle = &song.Album.Name, song.Album.IsSingle
-	}
+	in := models.UpdateSongInput{ID: song.ID}
 	change(&in)
 	if _, err := a.UpdateSong(context.Background(), in); err != nil {
 		a.t.Error(err)
@@ -409,7 +400,7 @@ func TestEditsOnBothSidesMeet(t *testing.T) {
 	check(t, "first track after all", apple.track(first), want1)
 
 	// Clearing a field is an edit too.
-	a.save(a.song("Boxer"), func(in *models.UpdateSongInput) { in.TrackNumber, in.AlbumName = nil, nil })
+	a.save(a.song("Boxer"), func(in *models.UpdateSongInput) { in.TrackNumber, in.AlbumName = new(0), new("") })
 	a.push()
 	want2.Album, want2.TrackNumber = "", 0
 	check(t, "cleared", apple.track(second), want2)
@@ -589,4 +580,111 @@ func TestASongDeletedInAppleMusicIsNotUploadedAgain(t *testing.T) {
 	check(t, "failures", a.push().FailureCount, 1)
 	check(t, "uploads after the push", len(apple.uploads), 2)
 	check(t, "deleted in Apple Music", a.song("Mine again").DeletedInAppleMusic, true)
+}
+
+// The song form is open while the sync changes the song.
+func TestAFormThatWasOpenDuringAPull(t *testing.T) {
+	apple := newFakeApple("a")
+	id := apple.add(cloudlibrary.TrackItem{Title: "Song", Artist: "Artist", Album: "Album", TrackNumber: 1})
+	a := newSyncedApp(t, apple)
+	opened := a.song("Song")
+	apple.edit(id, func(t *cloudlibrary.TrackItem) { t.Artist, t.Album, t.TrackNumber = "Better Artist", "Better Album", 7 })
+	a.pull()
+	a.save(opened, func(in *models.UpdateSongInput) { in.Name = new("New title") })
+	a.push()
+	got := apple.track(id)
+	check(t, "title", got.Title, "New title")
+	check(t, "artist", got.Artist, "Better Artist")
+	check(t, "album", got.Album, "Better Album")
+	check(t, "track number", got.TrackNumber, 7)
+}
+
+// lostAnswers uploads songs, but never says so.
+type lostAnswers struct{ *fakeApple }
+
+func (a lostAnswers) Upload(ctx context.Context, req cloudlibrary.UploadRequest) (*cloudlibrary.UploadResult, error) {
+	if _, err := a.fakeApple.Upload(ctx, req); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("connection reset")
+}
+
+func TestAnUploadWithoutAnAnswerIsNotRepeated(t *testing.T) {
+	for name, enabled := range map[string]bool{"sync on": true, "sync off": false} {
+		t.Run(name, func(t *testing.T) {
+			apple := newFakeApple("a")
+			a := newSyncedApp(t, apple)
+			account := "a"
+			if !enabled {
+				account = "never synced"
+			}
+			open := func(cloud icloud.Cloud) {
+				a.syncer.OpenCloud = func(ctx context.Context) (applemusic.CloudLibrary, error) {
+					return icloud.OpenLibrary(ctx, account, cloud)
+				}
+			}
+			a.addSong("Mine")
+			apple.account = account
+			open(lostAnswers{apple})
+			if _, err := a.SyncSongsToAppleMusic(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			check(t, "songs", len(a.songs()), 1)
+			a.save(a.song("Mine"), func(in *models.UpdateSongInput) { in.Name, in.TrackNumber = new("Mine 2"), new(4) })
+			open(apple)
+			if _, err := a.SyncSongsToAppleMusic(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			check(t, "uploads", len(apple.uploads), 1)
+			check(t, "title", apple.tracks[0].Title, "Mine 2")
+			check(t, "track number", apple.tracks[0].TrackNumber, 4)
+			check(t, "songs after all", len(a.songs()), 1)
+			check(t, "unsynced", len(a.unsynced()), 0)
+		})
+	}
+}
+
+// The file has no track number without an album, but Apple gets it.
+func TestTheTrackNumberOfASongWithoutAnAlbum(t *testing.T) {
+	apple := newFakeApple("a")
+	a := newSyncedApp(t, apple)
+	a.addSong("Mine")
+	a.save(a.song("Mine"), func(in *models.UpdateSongInput) { in.TrackNumber = new(5) })
+	a.push()
+	a.save(a.song("Mine"), func(in *models.UpdateSongInput) {
+		in.AlbumName, in.ArtistIDs = new("Album"), []int64{a.artist("Artist")}
+	})
+	a.push()
+	check(t, "album", apple.tracks[0].Album, "Album")
+	check(t, "track number", apple.tracks[0].TrackNumber, 5)
+	check(t, "unsynced", len(a.unsynced()), 0)
+}
+
+func (a *syncedApp) artist(name string) int64 {
+	a.t.Helper()
+	artist, err := a.CreateArtist(a.t.Context(), models.CreateArtistInput{Name: name})
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return artist.ID
+}
+
+func TestDeletedInAppleMusicBeforeTheSyncWasOn(t *testing.T) {
+	a := newSyncedApp(t, newFakeApple("a"))
+	a.addSong("Mine")
+	other := newFakeApple("b") // never had the sync on
+	a.apple.Store(other)
+	if _, err := a.SyncSongsToAppleMusic(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	other.remove(*a.song("Mine").ICloudID)
+	other.add(cloudlibrary.TrackItem{Title: "Else", Artist: "X"})
+	if err := a.lib.EnableICloudSync(t.Context(), "b", true); err != nil {
+		t.Fatal(err)
+	}
+	a.pull()
+	a.rename("Mine", "Mine 2")
+	a.push()
+	check(t, "uploads", len(other.uploads), 1)
+	check(t, "deleted in Apple Music", a.song("Mine 2").DeletedInAppleMusic, true)
 }

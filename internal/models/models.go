@@ -202,12 +202,14 @@ type CreateAlbumInput struct {
 	IsSingle  bool    `json:"isSingle,omitempty"`
 }
 
+// UpdateAlbumInput has only what the user changed. An omitted field stays as it is, and a
+// blank genre or a year of 0 clears it.
 type UpdateAlbumInput struct {
 	ID        int64   `json:"id"`
 	Name      *string `json:"name,omitempty"`
 	Year      *int    `json:"year,omitempty"`
 	Genre     *string `json:"genre,omitempty"`
-	ArtistIDs []int64 `json:"artistIds"`
+	ArtistIDs []int64 `json:"artistIds,omitempty"`
 }
 
 // CreateSongInput is internal: the renderer creates songs through CreateSongsWithMetadata.
@@ -224,15 +226,18 @@ type CreateSongInput struct {
 	Duration    *float64
 }
 
+// UpdateSongInput has only what the user changed, because the sync from iCloud can change the
+// rest while a form is open. An omitted field stays as it is. A blank album name, a track
+// number of 0 and an empty list clear theirs.
 type UpdateSongInput struct {
 	ID          int64   `json:"id"`
 	Name        *string `json:"name,omitempty"`
 	AlbumID     *int64  `json:"albumId,omitempty"`
 	AlbumName   *string `json:"albumName,omitempty"`
-	ArtistIDs   []int64 `json:"artistIds"`   // nil leaves the links alone; [] clears them
-	ProducerIDs []int64 `json:"producerIds"` // nil leaves the links alone; [] clears them
+	ArtistIDs   []int64 `json:"artistIds,omitempty"`
+	ProducerIDs []int64 `json:"producerIds,omitempty"`
 	TrackNumber *int    `json:"trackNumber,omitempty"`
-	IsSingle    bool    `json:"isSingle,omitempty"`
+	IsSingle    *bool   `json:"isSingle,omitempty"`
 }
 
 type AliasInput struct {

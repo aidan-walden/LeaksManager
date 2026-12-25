@@ -70,6 +70,24 @@ func TestEditsUnsyncOnlyAffectedSongs(t *testing.T) {
 	}
 }
 
+func TestASongDeletedInICloudStillGoesToTheMusicApp(t *testing.T) {
+	f := newFixture(t)
+	f.isMac = true
+	id := f.importTracks(remoteTrack(1, nil))[0]
+	f.setHere(id, "title", "Edited")
+	noErr(t, f.save(testAccount, models.ICloudChanges{Deleted: []uint32{1}}))
+	_, err := f.settle(testAccount)
+	noErr(t, err)
+	for method, want := range map[models.AppleMusicMethod]int{models.UnofficialSDK: 0, models.AppleScript: 1} {
+		_, err := f.UpdateSettings(f.ctx, models.UpdateSettingsInput{AppleMusicMethod: &method, ImportToAppleMusic: ptr(true)})
+		noErr(t, err)
+		equal(t, string(method), len(f.unsynced()), want)
+		data, err := f.GetInitialData(f.ctx)
+		noErr(t, err)
+		equal(t, "has unsynced changes", data.HasUnsyncedChanges, want == 1)
+	}
+}
+
 func TestMarkSongSynced(t *testing.T) {
 	f := newFixture(t)
 	f.isMac = true
