@@ -254,7 +254,7 @@ func (l *Library) dropUnusedFile(ctx context.Context, relPath string) {
 	var used bool
 	err := l.db.QueryRowContext(ctx, `SELECT ?1 = '' OR EXISTS (SELECT 1 FROM songs WHERE LTRIM(filepath, '/') = LTRIM(?1, '/'))
 		OR EXISTS (SELECT 1 FROM replaced_files WHERE path = ?1 AND deleted = 0)
-		OR EXISTS (SELECT 1 FROM icloud_replacements WHERE sent_file = ?1)`, relPath).Scan(&used)
+		OR EXISTS (SELECT 1 FROM icloud_new_versions WHERE data ->> '$.File' = ?1)`, relPath).Scan(&used)
 	if err == nil && !used {
 		storage.CleanupFiles(l.staticPath, []string{relPath})
 	}

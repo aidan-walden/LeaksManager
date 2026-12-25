@@ -1,5 +1,7 @@
 package models
 
+import "slices"
+
 // ICloudTags are the values of a song in the iCloud Music Library that the app also has.
 // They are stored as JSON, so a renamed key would look like an edit in Apple Music.
 type ICloudTags struct {
@@ -19,6 +21,7 @@ type ICloudTrack struct {
 	CloudID    uint32 // the number that Apple's list of deletions uses
 	Tags       ICloudTags
 	DurationMS int
+	Artwork    string // changes with the artwork, or "" if Apple doesn't say
 }
 
 // ICloudChanges is what changed in the iCloud Music Library since a revision, or if Full,
@@ -96,7 +99,11 @@ type ICloudPush struct {
 	Base        ICloudEdit
 	ChangeCount int64
 	Synced      bool   // Apple Music has all of the values.
-	File        string // the stored path of the audio
+	File        string // the stored path of the audio, or "" if nobody knows which one the track has
+	// For a song that has no known track, and may have to be found by its name: the lengths of its
+	// earlier files, and the tracks that other songs with the same name have.
+	EarlierMS []int
+	Others    []string
 }
 
 // ICloudReplacementState says how far the replacement of a track is. The migration that
@@ -105,6 +112,8 @@ type ICloudReplacementState string
 
 const (
 	ReplacementWanted    ICloudReplacementState = "wanted"
+	ReplacementElsewhere ICloudReplacementState = "elsewhere"
+	ReplacementKept      ICloudReplacementState = "kept"
 	ReplacementUploading ICloudReplacementState = "uploading"
 	ReplacementUploaded  ICloudReplacementState = "uploaded"
 	ReplacementLinked    ICloudReplacementState = "linked"
@@ -113,22 +122,41 @@ const (
 // ICloudReplacement is a track whose audio was replaced in the app, but not in iCloud yet.
 type ICloudReplacement struct {
 	OldID         string
-	SongID        *int64 // nil if the song was deleted here
 	HadFile       string // stored path of what the old track has
 	State         ICloudReplacementState
 	OldDurationMS int
+	Version       *ICloudNewVersion // for the last three states
+}
 
-	// The upload:
-	Title      string
+// ICloudNewVersion is an upload that is to take the place of a track.
+type ICloudNewVersion struct {
+	ID         int64 `json:"-"`
+	OldID      string
+	StartedAt  int64
+	Tags       ICloudTags // that were sent
+	OldTags    ICloudTags // what the old track said, as far as the new one has that
 	DurationMS int
-	OldTags    ICloudTags // what the old track said then
-	SentFile   string
-	SentHash   string   // of the whole file, with its tags
-	Before     []uint32 // CloudIDs of tracks with that title that aren't the new one
-	NewCloudID uint32   // or 0
-	NewTrackID string
-	Push       ICloudPush
-	AdoptedAt  int64 // 0 if the upload reported that it is complete
+	File       string // stored path
+	Hash       string // of the whole file, with its tags: the user can edit those later
+	// Before has the CloudIDs of similar tracks that are something else.
+	Before []uint32
+	Push   ICloudPush
+	// Both are empty until Apple says which track it is, or it is found.
+	CloudID uint32
+	TrackID string
+}
+
+// MayBe reports whether a track can be this upload. If nobody knows its number, any similar
+// track that wasn't there before can be: the user can have edited it already.
+func (v ICloudNewVersion) MayBe(track ICloudTrack) bool {
+	switch {
+	case track.ID == v.OldID || slices.Contains(v.Before, track.CloudID):
+		return false
+	case v.CloudID != 0:
+		return track.CloudID == v.CloudID
+	}
+	return max(track.DurationMS, v.DurationMS)-min(track.DurationMS, v.DurationMS) < 2000 &&
+		(track.Tags.Title == v.Tags.Title || track.Tags.Artist != "" && track.Tags.Artist == v.Tags.Artist)
 }
 
 // ICloudSyncState says what the sync from the iCloud Music Library is doing.

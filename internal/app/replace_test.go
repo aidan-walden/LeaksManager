@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 
@@ -77,9 +78,12 @@ func (l crashingLibrary) SaveICloudReplacement(ctx context.Context, r models.ICl
 	return l.do(func() error { return l.Library.SaveICloudReplacement(ctx, r) })
 }
 
-func (l crashingLibrary) LinkICloudReplacement(ctx context.Context, account string, r models.ICloudReplacement, track models.ICloudTrack) (linked bool, err error) {
-	err = l.do(func() error { linked, err = l.Library.LinkICloudReplacement(ctx, account, r, track); return err })
-	return linked, err
+func (l crashingLibrary) StartICloudVersion(ctx context.Context, account string, r *models.ICloudReplacement) error {
+	return l.do(func() error { return l.Library.StartICloudVersion(ctx, account, r) })
+}
+
+func (l crashingLibrary) LinkICloudReplacement(ctx context.Context, account string, songID int64, r models.ICloudReplacement, track models.ICloudTrack, oldGone bool) error {
+	return l.do(func() error { return l.Library.LinkICloudReplacement(ctx, account, songID, r, track, oldGone) })
 }
 
 func (l crashingLibrary) FinishICloudReplacement(ctx context.Context, r models.ICloudReplacement) error {
@@ -110,6 +114,11 @@ func (a upgradedApp) upgrade(file string) {
 	if err := a.lib.ReplaceAudio(a.t.Context(), a.id, a.current().Filepath, file, nil); err != nil {
 		a.t.Fatal(err)
 	}
+}
+
+// later sets the clock of the push, from now on.
+func (a upgradedApp) later(d time.Duration) {
+	a.syncer.Now = func() time.Time { return time.Now().Add(d) }
 }
 
 func (a upgradedApp) undo() {
@@ -240,6 +249,7 @@ func TestReplacementSurvivesACrash(t *testing.T) {
 						t.Fatalf("after the crash: %+v", a.songs())
 					}
 					a.crashAt(&crash{})
+					a.later(2 * time.Hour) // An upload that nobody answered to could still turn up before.
 					push()
 					push()
 					a.replaced("later", a.old)
@@ -283,6 +293,7 @@ func TestDoubtKeepsTheOldTrack(t *testing.T) {
 	t.Run("a track without audio is left behind", func(t *testing.T) {
 		a := newUpgradedApp(t)
 		a.fake.uploadErr = func(id uint32) error {
+			delete(a.fake.audio, id)
 			return &cloudlibrary.PartialUploadError{CloudID: id, Err: errors.New("offline"), CleanupErr: errors.New("offline")}
 		}
 		failure(t, a.push())
@@ -291,6 +302,8 @@ func TestDoubtKeepsTheOldTrack(t *testing.T) {
 		check(t, "uploads", len(a.fake.uploads), 2)
 		check(t, "deleted", strings.Join(a.fake.removals, " "), a.old.UniversalID) // and nothing else
 		check(t, "the song's track", *a.current().ICloudID, "i.a3")
+		a.pull()
+		check(t, "songs", len(a.songs()), 1)
 	})
 	t.Run("the answer to a complete upload is lost", func(t *testing.T) {
 		a := newUpgradedApp(t)
@@ -366,19 +379,19 @@ func TestDoubtKeepsTheOldTrack(t *testing.T) {
 		check(t, "deleted", len(a.fake.removals), 0)
 		check(t, "to push", len(a.unsynced()), 0)
 	})
-	t.Run("two songs could be the upload", func(t *testing.T) {
+	t.Run("another song could be the upload too", func(t *testing.T) {
 		a := newUpgradedApp(t)
 		a.crashAt(&crash{at: 4, after: true}) // the upload
 		a.SyncSongsToAppleMusic(t.Context())
 		a.finished()
-		check(t, "uploads", len(a.fake.uploads), 1)
 		a.fake.add(cloudlibrary.TrackItem{Title: "Song", DurationMS: 10_000})
 		a.crashAt(&crash{})
-		if got := failure(t, a.push()); !strings.Contains(got, "several") {
-			t.Error(got)
-		}
+		check(t, "failures", a.push().FailureCount, 0)
+		a.pull()
 		check(t, "uploads", len(a.fake.uploads), 1)
-		check(t, "deleted", len(a.fake.removals), 0)
+		check(t, "deleted", strings.Join(a.fake.removals, " "), a.old.UniversalID)
+		check(t, "the song's track", *a.current().ICloudID, "i.a2")
+		check(t, "songs", len(a.songs()), 2)
 	})
 }
 
@@ -411,7 +424,6 @@ func TestEditsDuringAReplacement(t *testing.T) {
 
 func TestChangesOfMindDuringAReplacement(t *testing.T) {
 	for name, change := range map[string]func(a upgradedApp){
-		"undo":            func(a upgradedApp) { a.undo() },
 		"another upgrade": func(a upgradedApp) { a.upgrade(otherSong) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -424,6 +436,20 @@ func TestChangesOfMindDuringAReplacement(t *testing.T) {
 			check(t, "deleted", len(a.fake.removals), 2)
 		})
 	}
+	t.Run("undo", func(t *testing.T) {
+		a := newUpgradedApp(t)
+		a.fake.onWrite = func() { a.undo() }
+		if got := failure(t, a.push()); !strings.Contains(got, "has both now") {
+			t.Error(got)
+		}
+		a.push()
+		a.pull()
+		check(t, "uploads", len(a.fake.uploads), 1)
+		check(t, "deleted", len(a.fake.removals), 0)
+		check(t, "the song's track", *a.current().ICloudID, a.old.UniversalID)
+		check(t, "to push", len(a.unsynced()), 0)
+		check(t, "songs", len(a.songs()), 1)
+	})
 	t.Run("the song is deleted", func(t *testing.T) {
 		a := newUpgradedApp(t)
 		a.fake.onWrite = func() {

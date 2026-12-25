@@ -107,7 +107,7 @@ func ToChanges(delta cloudlibrary.TrackDelta) models.ICloudChanges {
 
 func toTrack(t cloudlibrary.TrackItem) models.ICloudTrack {
 	return models.ICloudTrack{
-		ID: t.UniversalID, CloudID: t.CloudID, DurationMS: int(t.DurationMS),
+		ID: t.UniversalID, CloudID: t.CloudID, DurationMS: int(t.DurationMS), Artwork: t.ArtworkToken,
 		Tags: models.ICloudTags{
 			Title: t.Title, Artist: t.Artist, Album: t.Album, AlbumArtist: t.AlbumArtist, Genre: t.Genre,
 			Composer: t.Composer, Year: int(t.Year), TrackNumber: int(t.TrackNumber),
@@ -246,6 +246,19 @@ func (r *Remote) Artwork(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, err
 	}
 	return []byte(data.String()), nil
+}
+
+// TrackArtwork downloads the artwork of a track that the user uploaded, or returns nil if Apple
+// has none.
+func (r *Remote) TrackArtwork(ctx context.Context, id string) ([]byte, error) {
+	asset, err := r.songs.UploadAsset(ctx, id)
+	if err != nil {
+		return nil, remoteError(ctx, err)
+	}
+	if asset.ArtworkURL == "" {
+		return nil, nil
+	}
+	return r.Artwork(ctx, asset.ArtworkURL)
 }
 
 type statusError int

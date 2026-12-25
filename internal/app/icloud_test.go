@@ -48,11 +48,15 @@ type fakeApple struct {
 	removals  []string              // IDs that the app deleted
 	uploadErr func(id uint32) error // after the track is there
 	noAudio   bool                  // Apple isn't done with the uploads
+
+	artworkErr error
+	lag        func() int     // how many looks an upload takes to show up in the lists
+	hidden     map[uint32]int // the looks that are left
 }
 
 func newFakeApple(account string) *fakeApple {
 	return &fakeApple{account: account, revision: 1, changed: map[uint32]uint32{}, deleted: map[uint32]uint32{},
-		lookupErr: map[string]error{}, omitted: map[string]bool{}, audio: map[uint32][]byte{}, artwork: map[uint32][]byte{}}
+		lookupErr: map[string]error{}, omitted: map[string]bool{}, audio: map[uint32][]byte{}, artwork: map[uint32][]byte{}, hidden: map[uint32]int{}}
 }
 
 func (a *fakeApple) add(track cloudlibrary.TrackItem) string {
@@ -121,7 +125,23 @@ func (a *fakeApple) set(change func()) {
 func (a *fakeApple) ListTracks(context.Context) ([]cloudlibrary.TrackItem, uint32, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return slices.Clone(a.tracks), a.revision, a.listErr
+	return a.look(), a.revision, a.listErr
+}
+
+// look returns the tracks that Apple lists by now.
+func (a *fakeApple) look() []cloudlibrary.TrackItem {
+	for id, looks := range a.hidden {
+		if a.hidden[id]--; looks == 0 {
+			a.reveal(id)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(a.tracks), func(t cloudlibrary.TrackItem) bool { _, hidden := a.hidden[t.CloudID]; return hidden })
+}
+
+func (a *fakeApple) reveal(id uint32) {
+	delete(a.hidden, id)
+	a.revision++
+	a.changed[id] = a.revision
 }
 
 func (a *fakeApple) write() {
@@ -144,6 +164,9 @@ func (a *fakeApple) Upload(_ context.Context, req cloudlibrary.UploadRequest) (*
 		Genre: m.Genre, Composer: m.Composer, Year: uint16(m.Year), TrackNumber: uint16(m.TrackNumber), TrackCount: uint16(m.TrackCount),
 		DiscNumber: uint16(m.DiscNumber), DiscCount: uint16(m.DiscCount), Compilation: m.Compilation, Comment: m.Comment, DurationMS: uint32(m.DurationMS)})
 	a.audio[a.nextID], a.artwork[a.nextID] = req.Audio, req.Artwork
+	if a.lag != nil {
+		a.hidden[a.nextID] = a.lag()
+	}
 	if a.uploadErr != nil {
 		if err := a.uploadErr(a.nextID); err != nil {
 			return nil, err
@@ -172,6 +195,7 @@ func (a *fakeApple) EditTracks(_ context.Context, edits []cloudlibrary.TrackEdit
 			patch(&t.Year, e.Year)
 			patch(&t.TrackNumber, e.TrackNumber)
 			patch(&t.TrackCount, e.TrackCount)
+			patch(&t.Rating, e.Rating)
 			a.revision++
 			a.changed[t.CloudID] = a.revision
 		}
@@ -216,7 +240,9 @@ func (a *fakeApple) Changes(_ context.Context, since uint32) (models.ICloudChang
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delta := cloudlibrary.TrackDelta{Revision: a.revision, IsDelta: since != 0 && !a.allOnly}
-	for _, t := range a.tracks {
+	listed := a.look()
+	delta.Revision = a.revision
+	for _, t := range listed {
 		if delta.IsDelta && a.changed[t.CloudID] > since || !delta.IsDelta && !a.omitted[t.UniversalID] {
 			delta.Tracks = append(delta.Tracks, t)
 		}
@@ -250,7 +276,8 @@ func (a *fakeApple) Download(_ context.Context, id string, dst io.Writer) (strin
 	a.mu.Lock()
 	a.downloads = append(a.downloads, id)
 	song, uploaded := a.audio[cloudID]
-	noAudio := a.noAudio
+	_, fromApp := a.artwork[cloudID]
+	noAudio := a.noAudio || fromApp && !uploaded
 	a.mu.Unlock()
 	var err error
 	switch {
@@ -266,6 +293,13 @@ func (a *fakeApple) Download(_ context.Context, id string, dst io.Writer) (strin
 }
 
 func (a *fakeApple) Artwork(context.Context, string) ([]byte, error) { return nil, errors.New("none") }
+
+func (a *fakeApple) TrackArtwork(_ context.Context, id string) ([]byte, error) {
+	cloudID := a.track(id).CloudID
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.artwork[cloudID], a.artworkErr
+}
 
 // syncedApp is the app with both directions of the sync turned on.
 type syncedApp struct {
@@ -766,6 +800,11 @@ func TestDeletedInAppleMusicBeforeTheSyncWasOn(t *testing.T) {
 	a.apple.Store(other)
 	if _, err := a.SyncSongsToAppleMusic(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	for status := range a.statuses { // Otherwise the pull below could take this run for its own.
+		if status.State == models.ICloudSyncOff {
+			break
+		}
 	}
 	other.remove(*a.song("Mine").ICloudID)
 	other.add(cloudlibrary.TrackItem{Title: "Else", Artist: "X"})

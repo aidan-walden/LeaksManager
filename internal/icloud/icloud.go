@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,8 +47,13 @@ type Song struct {
 	// InMusicApp says that AppleScript added this song before. Sync Library may have
 	// uploaded it, so look for it by name.
 	InMusicApp bool
-	Path       string
-	Tags       metadata.Tags
+	// EarlierMS has the lengths of the files that the song had before. Its track can have one
+	// of those.
+	EarlierMS []int
+	// Others are tracks that belong to other songs. Any other one with the song's name goes first.
+	Others []string
+	Path   string
+	Tags   metadata.Tags
 	// BeforeUpload runs only if the song has no track, right before it gets one.
 	BeforeUpload func() error
 }
@@ -88,8 +94,9 @@ func (l *Library) Tracks() []models.ICloudTrack {
 }
 
 // Push updates the song's track, or uploads the song if it has none. It returns the track as
-// it is now, without an ID if that couldn't be found out. The protocol can't change the
-// artwork of an existing track.
+// it is now, without an ID if that couldn't be found out. After an error other than an
+// *UploadFailure, nobody knows whether an upload arrived. The protocol can't change the artwork of
+// an existing track.
 func (l *Library) Push(ctx context.Context, song Song) (track models.ICloudTrack, added bool, err error) {
 	if found := l.find(song); found != nil {
 		track, edit := toTrack(*found), song.Edit
@@ -103,8 +110,8 @@ func (l *Library) Push(ctx context.Context, song Song) (track models.ICloudTrack
 		if request == (cloudlibrary.TrackEdit{CloudID: track.CloudID}) {
 			return track, false, nil
 		}
-		if _, err := l.cloud.EditTracks(ctx, []cloudlibrary.TrackEdit{request}); err != nil {
-			return models.ICloudTrack{}, false, friendly(err)
+		if err := l.edit(ctx, request); err != nil {
+			return models.ICloudTrack{}, false, err
 		}
 		edit.Apply(&track.Tags)
 		return track, false, nil
@@ -131,7 +138,7 @@ func (l *Library) Push(ctx context.Context, song Song) (track models.ICloudTrack
 		return l.uploaded(ctx, partial.CloudID), true, nil
 	}
 	if err != nil {
-		return models.ICloudTrack{}, false, friendly(err)
+		return models.ICloudTrack{}, false, uploadError(err)
 	}
 	tags := song.Tags
 	return models.ICloudTrack{ID: result.UniversalID, CloudID: result.CloudID, DurationMS: req.Metadata.DurationMS,
@@ -167,14 +174,48 @@ func (l *Library) find(song Song) *cloudlibrary.TrackItem {
 	if !song.InMusicApp {
 		return nil
 	}
-	duration := durationMS(song.Path)
+	durations := append([]int{durationMS(song.Path)}, song.EarlierMS...)
+	var shared *cloudlibrary.TrackItem
 	for i, track := range l.tracks {
-		if track.UniversalID != "" && track.Title == song.Tags.Title && track.Artist == song.Tags.Artist &&
-			math.Abs(float64(track.DurationMS)-float64(duration)) < 2000 {
+		if track.UniversalID == "" || track.Title != song.Tags.Title || track.Artist != song.Tags.Artist ||
+			!slices.ContainsFunc(durations, func(ms int) bool { return math.Abs(float64(track.DurationMS)-float64(ms)) < 2000 }) {
+			continue
+		}
+		if !slices.Contains(song.Others, track.UniversalID) {
 			return &l.tracks[i]
 		}
+		if shared == nil {
+			shared = &l.tracks[i]
+		}
+	}
+	return shared
+}
+
+// edit changes a track, also in the list, which would otherwise have old values.
+func (l *Library) edit(ctx context.Context, e cloudlibrary.TrackEdit) error {
+	if _, err := l.cloud.EditTracks(ctx, []cloudlibrary.TrackEdit{e}); err != nil {
+		return friendly(err)
+	}
+	if i := slices.IndexFunc(l.tracks, func(t cloudlibrary.TrackItem) bool { return t.CloudID == e.CloudID }); i >= 0 {
+		t := &l.tracks[i]
+		set(&t.Title, e.Title)
+		set(&t.Artist, e.Artist)
+		set(&t.Album, e.Album)
+		set(&t.AlbumArtist, e.AlbumArtist)
+		set(&t.Genre, e.Genre)
+		set(&t.Composer, e.Composer)
+		set(&t.Year, e.Year)
+		set(&t.TrackNumber, e.TrackNumber)
+		set(&t.TrackCount, e.TrackCount)
+		set(&t.Rating, e.Rating)
 	}
 	return nil
+}
+
+func set[T any](field, value *T) {
+	if value != nil {
+		*field = *value
+	}
 }
 
 // newUpload refuses the formats that the protocol doesn't have.
@@ -188,7 +229,7 @@ func newUpload(song Song) (cloudlibrary.UploadRequest, error) {
 		return cloudlibrary.UploadRequest{}, errors.New("Apple Music doesn't accept OGG files")
 	}
 	if !uploadable(audio) {
-		return cloudlibrary.UploadRequest{}, errFormat
+		return cloudlibrary.UploadRequest{}, ErrFormat
 	}
 	tags := song.Tags
 	req := cloudlibrary.UploadRequest{

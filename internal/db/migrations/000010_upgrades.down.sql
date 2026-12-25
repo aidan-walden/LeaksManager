@@ -1,4 +1,9 @@
+ALTER TABLE icloud_tracks DROP COLUMN artwork_seen;
+ALTER TABLE icloud_tracks DROP COLUMN artwork;
 DROP TABLE icloud_replacements;
+DROP TABLE icloud_new_versions;
+ALTER TABLE icloud_uploads DROP COLUMN superseded;
+ALTER TABLE icloud_uploads DROP COLUMN started_at;
 ALTER TABLE icloud_uploads DROP COLUMN file;
 DROP TABLE replaced_files;
 DROP TABLE song_upgrades;

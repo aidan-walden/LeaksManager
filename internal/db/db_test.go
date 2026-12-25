@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -115,5 +116,53 @@ func TestDirtyDatabaseIsRefused(t *testing.T) {
 	conn.Close()
 	if _, err := Open(context.Background(), path); err == nil {
 		t.Fatal("opened a dirty database")
+	}
+}
+
+func TestUpgradesCanBeMigratedDownAndUp(t *testing.T) {
+	conn, err := Open(context.Background(), filepath.Join(t.TempDir(), "x.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exec := func(query string) {
+		t.Helper()
+		if _, err := conn.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(query string) (s string) {
+		t.Helper()
+		if err := conn.QueryRow(query).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	exec(`INSERT INTO songs (id, name, filepath) VALUES (1, 'leak', 'uploads/songs/1.mp3')`)
+	exec(`INSERT INTO icloud_tracks (account, track_id, cloud_id, tags, song_id) VALUES ('a', 'i.1', 1, '{}', 1)`)
+	exec(`INSERT INTO icloud_uploads (account, song_id, duration_ms, seen, base, others) VALUES ('a', 1, 1, '{}', '{}', '[]')`)
+	exec(`INSERT INTO catalog_downloads (song_id, spreadsheet_id, song_key, url) VALUES (1, 's', 'k', 'u')`)
+	exec(`INSERT INTO icloud_new_versions (id, account, started_at, data) VALUES (1, 'a', 1, '{}')`)
+	exec(`INSERT INTO icloud_replacements (old_track_id, song_id, had_file, state, version_id) VALUES ('i.1', 1, 'f', 'uploading', 1)`)
+	const (
+		schema = `SELECT group_concat(name || COALESCE(sql, ''), char(10)) FROM (SELECT * FROM sqlite_master ORDER BY name)`
+		rows   = `SELECT (SELECT COUNT(*) FROM songs) || (SELECT COUNT(*) FROM icloud_tracks) || (SELECT COUNT(*) FROM icloud_uploads) || (SELECT COUNT(*) FROM catalog_downloads)`
+	)
+	before := read(schema)
+	for _, direction := range []string{"down", "up", "down", "up"} {
+		script, err := os.ReadFile("migrations/000010_upgrades." + direction + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(string(script))
+		if got := read(rows); got != "1111" {
+			t.Errorf("rows after %s: %s", direction, got)
+		}
+		if got := read(`SELECT COUNT(*) FROM pragma_foreign_key_check`); got != "0" {
+			t.Errorf("%s breaks %s references", direction, got)
+		}
+	}
+	if after := read(schema); after != before {
+		t.Errorf("the schema became\n%s\ninstead of\n%s", after, before)
 	}
 }

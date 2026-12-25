@@ -55,9 +55,13 @@ func (f *fake) ICloudReplacements(context.Context, string, int64) ([]models.IClo
 	return nil, nil
 }
 
-func (f *fake) OrphanedICloudReplacements(context.Context, string) ([]models.ICloudReplacement, error) {
-	return nil, nil
+func (f *fake) ICloudVersions(context.Context, string) (active, givenUp []models.ICloudNewVersion, err error) {
+	return nil, nil, nil
 }
+
+func (f *fake) LastICloudUpload(context.Context, string, int64) (*time.Time, error) { return nil, nil }
+
+func (f *fake) FailICloudUpload(context.Context, string, int64) error { return f.call("upload failed") }
 
 func (f *fake) GetSettings(context.Context) (models.Settings, error) {
 	return models.Settings{ImportToAppleMusic: !f.importOff, AppleMusicMethod: f.method}, f.errs["settings"]
@@ -112,7 +116,7 @@ func (f *fake) MarkSongUploaded(_ context.Context, _ string, id int64, track mod
 	return f.call("upload mark")
 }
 
-func (f *fake) StartICloudUpload(_ context.Context, _ string, _ int64, _ models.ICloudPush, tracks []models.ICloudTrack) error {
+func (f *fake) StartICloudUpload(_ context.Context, _ string, _ int64, _ models.ICloudPush, tracks []models.ICloudTrack, _ time.Time) error {
 	return f.call(fmt.Sprintf("start upload %d", len(tracks)))
 }
 

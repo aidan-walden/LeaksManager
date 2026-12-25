@@ -38,7 +38,9 @@ type Library interface {
 	SongTags(ctx context.Context, songID int64) (tags metadata.Tags, fullPath string, err error)
 	RefreshICloudTracks(ctx context.Context, account string, tracks []models.ICloudTrack) error
 	PrepareICloudPush(ctx context.Context, account string, songID int64) (models.ICloudPush, error)
-	StartICloudUpload(ctx context.Context, account string, songID int64, push models.ICloudPush, tracks []models.ICloudTrack) error
+	StartICloudUpload(ctx context.Context, account string, songID int64, push models.ICloudPush, tracks []models.ICloudTrack, startedAt time.Time) error
+	LastICloudUpload(ctx context.Context, account string, songID int64) (startedAt *time.Time, err error)
+	FailICloudUpload(ctx context.Context, account string, songID int64) error
 	MarkSongUploaded(ctx context.Context, account string, songID int64, track models.ICloudTrack, push models.ICloudPush) error
 	MissICloudSong(ctx context.Context, account, trackID string) error
 	Replacements
@@ -71,7 +73,9 @@ type Syncer struct {
 	// ConfirmDelay is how long to wait before looking again whether Apple is done with a
 	// change. It has a default, like pollDelay. Tests shorten both.
 	ConfirmDelay time.Duration
-	pollDelay    time.Duration
+	// Now defaults to time.Now.
+	Now       func() time.Time
+	pollDelay time.Duration
 }
 
 // Sync pushes every unsynced song to Apple Music. One song's failure is recorded in its
@@ -251,50 +255,85 @@ func (s *Syncer) refreshTracks(ctx context.Context, cloud CloudLibrary) error {
 }
 
 func (s *Syncer) pushToCloud(ctx context.Context, cloud CloudLibrary, song *models.SongReadable) (id string, added bool, err error) {
-	replaced, err := s.replaceTracks(ctx, cloud, song.ID)
-	if err != nil {
-		return "", false, err
+	replaced, replaceErr := s.replaceTracks(ctx, cloud, song.ID)
+	if ctx.Err() != nil {
+		return "", false, ctx.Err()
+	}
+	if replaced {
+		// The list is newer now. With it, an album that was renamed as a whole is seen as such.
+		if err := s.Library.RefreshICloudTracks(ctx, cloud.Account(), cloud.Tracks()); err != nil {
+			return "", false, errors.Join(replaceErr, err)
+		}
 	}
 	// The change count is read first: a change after that is pushed too, and once more later.
 	push, err := s.Library.PrepareICloudPush(ctx, cloud.Account(), song.ID)
 	if err != nil {
-		return "", false, fmt.Errorf("Failed to load song details: %w", err)
+		return "", false, errors.Join(replaceErr, fmt.Errorf("Failed to load song details: %w", err))
 	}
-	if replaced && push.Synced {
-		return push.ID, false, nil
+	// The details go to the song's current track, even if that can't get the new audio.
+	if replaced && push.Synced || replaceErr != nil && cloud.Track(push.ID) == nil {
+		return push.ID, false, replaceErr
 	}
 	if push.MadeUp { // The user can have set the album in Apple Music since the push began.
 		if err := s.refreshTracks(ctx, cloud); err != nil {
-			return "", false, err
+			return "", false, errors.Join(replaceErr, err)
 		}
 		if push, err = s.Library.PrepareICloudPush(ctx, cloud.Account(), song.ID); err != nil {
-			return "", false, fmt.Errorf("Failed to load song details: %w", err)
+			return "", false, errors.Join(replaceErr, fmt.Errorf("Failed to load song details: %w", err))
 		}
 	}
 	tags, _, err := s.Library.SongTags(ctx, song.ID)
 	if err != nil {
-		return "", false, fmt.Errorf("Failed to load song details: %w", err)
+		return "", false, errors.Join(replaceErr, fmt.Errorf("Failed to load song details: %w", err))
 	}
 	path, err := storage.StaticFilePath(s.StaticPath, push.File)
 	if err != nil {
-		return "", false, err
+		return "", false, errors.Join(replaceErr, err)
 	}
 	keepTrackNumber(&tags, push)
 	track, added, err := cloud.Push(ctx, icloud.Song{
-		ID: push.ID, Known: push.Known, Edit: push.Edit, InMusicApp: deref(song.AppleMusicID) != "", Path: path, Tags: tags,
-		BeforeUpload: func() error {
-			return s.Library.StartICloudUpload(ctx, cloud.Account(), song.ID, push, cloud.Tracks())
-		},
+		ID: push.ID, Known: push.Known, Edit: push.Edit, InMusicApp: deref(song.AppleMusicID) != "", EarlierMS: push.EarlierMS, Others: push.Others,
+		Path: path, Tags: tags,
+		BeforeUpload: func() error { return cmp.Or(replaceErr, s.startUpload(ctx, cloud, song.ID, push)) },
 	})
 	if errors.Is(err, icloud.ErrMissing) {
-		return "", false, errors.Join(err, s.Library.MissICloudSong(ctx, cloud.Account(), push.ID))
+		return "", false, errors.Join(replaceErr, err, s.Library.MissICloudSong(ctx, cloud.Account(), push.ID))
+	}
+	if _, failed := errors.AsType[*icloud.UploadFailure](err); failed {
+		err = errors.Join(err, s.Library.FailICloudUpload(context.WithoutCancel(ctx), cloud.Account(), song.ID))
+	}
+	if errors.Is(err, errUnknown) || errors.Is(err, errNotListed) {
+		return "", false, err
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("Failed to upload: %w", err)
+		return "", false, errors.Join(replaceErr, fmt.Errorf("Failed to upload: %w", err))
 	}
-	return track.ID, added, markSynced(ctx, func(ctx context.Context) error {
+	if !added && push.ID == "" {
+		push.File = "" // It was found by its name, and can have an earlier file of the song.
+	}
+	return track.ID, added, errors.Join(replaceErr, markSynced(ctx, func(ctx context.Context) error {
 		return s.Library.MarkSongUploaded(ctx, cloud.Account(), song.ID, track, push)
-	})
+	}))
+}
+
+var errNotListed = errors.New("Apple Music doesn't list this song at the moment, so it wasn't uploaded again")
+
+// startUpload makes sure that Apple doesn't have the song yet, and notes that it is uploaded now.
+// A list that lacks the song proves nothing, because it can lag behind.
+func (s *Syncer) startUpload(ctx context.Context, cloud CloudLibrary, songID int64, push models.ICloudPush) error {
+	if push.ID != "" { // It can be from another account.
+		if kind, err := cloud.Kind(ctx, push.ID); err != nil || kind != models.ICloudNotFound {
+			return cmp.Or(err, errNotListed)
+		}
+	}
+	last, err := s.Library.LastICloudUpload(ctx, cloud.Account(), songID)
+	if err != nil {
+		return err
+	}
+	if last != nil && !s.lost(last.Unix()) {
+		return errUnknown
+	}
+	return s.Library.StartICloudUpload(ctx, cloud.Account(), songID, push, cloud.Tracks(), s.now())
 }
 
 // markSynced ignores cancellation: Apple Music already has the track, so its ID must be

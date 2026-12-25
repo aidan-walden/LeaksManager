@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"leaks-manager/internal/metadata"
 	"leaks-manager/internal/models"
@@ -288,6 +289,44 @@ func TestOwnPushDoesNotEcho(t *testing.T) {
 	edits, err := f.EditedICloudTracks(f.ctx, testAccount)
 	noErr(t, err)
 	equal(t, "edits", len(edits), 0)
+}
+
+func TestLinkByNameTellsSongsWithOneNameApart(t *testing.T) {
+	f := newFixture(t)
+	artist := f.artist("A")
+	add := func(album string, seconds float64) int64 {
+		return f.song(models.CreateSongInput{Name: "Song", AlbumID: ptr(f.album(album, artist)), ArtistIDs: []int64{artist}, Duration: &seconds})
+	}
+	first, second, upgraded := add("One", 100), add("Two", 100), add("Three", 200)
+	_, err := f.db.ExecContext(f.ctx, `INSERT INTO replaced_files (song_id, path, new_path, duration, replaced_at) VALUES (?, 'a', 'b', 100, 1)`, upgraded)
+	noErr(t, err)
+	f.markAllSynced()
+	track := func(n int, album string) models.ICloudTrack {
+		track := remoteTrack(n, func(tags *models.ICloudTags) { tags.Title, tags.Artist, tags.Album = "Song", "A", album })
+		track.DurationMS = 100_000
+		return track
+	}
+	f.saveFull(track(1, "Three"), track(2, "Two"), track(3, "One"))
+	f.lookUp(testAccount, models.ICloudUploaded, "i.1", "i.2", "i.3")
+	noErr(t, f.LinkICloudSongsByName(f.ctx, testAccount))
+	equal(t, "Three", f.songOf("i.1"), upgraded)
+	equal(t, "Two", f.songOf("i.2"), second)
+	equal(t, "One", f.songOf("i.3"), first)
+}
+
+func TestARemovedSongLeavesNoUpgradeBehind(t *testing.T) {
+	f := newFixture(t)
+	id := f.importTracks(remoteTrack(1, nil), remoteTrack(2, nil))[0]
+	download := f.upload("app-tagged.mp3", "uploads/catalog/upgrade-1.mp3")
+	_, err := f.db.ExecContext(f.ctx, `INSERT INTO song_upgrades (song_id, url, fingerprint, state, file, data, checked_at) VALUES (?, 'u', 'f', 'offer', ?, '{}', 1)`, id, download)
+	noErr(t, err)
+	noErr(t, f.save(testAccount, models.ICloudChanges{Deleted: []uint32{1}, Revision: 5}))
+	removed, err := f.settle(testAccount)
+	noErr(t, err)
+	equal(t, "removed", removed, 1)
+	if _, err := os.Stat(filepath.Join(f.staticPath, download)); !os.IsNotExist(err) {
+		t.Errorf("the download is still there: %v", err)
+	}
 }
 
 func TestDeletedInAppleMusic(t *testing.T) {
@@ -645,12 +684,18 @@ func TestALostUploadIsNotAnOlderTrack(t *testing.T) {
 		push, err := f.PrepareICloudPush(f.ctx, "account-b", id)
 		noErr(t, err)
 		equal(t, "push", push.ID, "")
-		noErr(t, f.StartICloudUpload(f.ctx, "account-b", id, push, tracks))
+		noErr(t, f.StartICloudUpload(f.ctx, "account-b", id, push, tracks, time.Now()))
 	}
 	upload(official)
 	noErr(t, f.RefreshICloudTracks(f.ctx, "account-b", []models.ICloudTrack{official}))
 	upload(official, uploaded) // It must not take its own first attempt for another song.
 	noErr(t, f.RefreshICloudTracks(f.ctx, "account-b", []models.ICloudTrack{official, uploaded}))
 	equal(t, "iCloud ID", f.readable(id).ICloudID, ptr("i.2"))
+	// The second attempt can arrive as well, and must not become a song.
+	late := remoteTrack(1, nil)
+	late.ID, late.CloudID = "i.3", 3
+	noErr(t, f.RefreshICloudTracks(f.ctx, "account-b", []models.ICloudTrack{official, uploaded, late}))
+	equal(t, "iCloud ID", f.readable(id).ICloudID, ptr("i.2"))
+	equal(t, "ignored", f.int(`SELECT COUNT(*) FROM icloud_deleted WHERE track_id = 'i.3'`), 1)
 	equal(t, "uploads left", f.int(`SELECT COUNT(*) FROM icloud_uploads`), 0)
 }

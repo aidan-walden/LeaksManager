@@ -60,7 +60,7 @@ export function upgradeWarnings(upgrades: Upgrade[]): string[] {
 	add(
 		count(({ icloud }) => icloud === 'replaced'),
 		'The next sync uploads the new audio to iCloud as a new track, and then deletes the old one there. ' +
-			'The song loses its play count and its place in Apple Music playlists. Undoing the upgrade doesn’t bring those back.'
+			'The song loses its play count, its place in Apple Music playlists and maybe its rating. Undoing the upgrade doesn’t bring those back.'
 	);
 	add(
 		count(({ icloud }) => icloud === 'format'),

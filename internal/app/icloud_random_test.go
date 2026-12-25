@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 
@@ -35,6 +38,8 @@ type unreliableApple struct {
 	*fakeApple
 	failure func() string // "", "request" or "answer"
 	onList  func()        // runs once, after a pull got its list
+
+	onDelete func(cloudIDs []uint32) // before each deletion
 }
 
 var errNoAnswer = errors.New("no answer")
@@ -59,6 +64,7 @@ func (a *unreliableApple) Upload(ctx context.Context, req cloudlibrary.UploadReq
 }
 
 func (a *unreliableApple) DeleteTracks(ctx context.Context, ids []uint32, mode cloudlibrary.DeleteMode) (uint32, error) {
+	a.onDelete(ids)
 	failure := a.failure()
 	if failure == "request" {
 		return 0, errNoAnswer
@@ -139,6 +145,7 @@ type randomRun struct {
 	*rand.Rand
 	apple    *unreliableApple
 	calm     bool // no failures
+	replaces bool // Most steps are about songs that got other audio.
 	next     int
 	accounts int
 	log      []string
@@ -149,12 +156,18 @@ type randomRun struct {
 	artistIDs    map[string]int64
 	producerIDs  map[string]int64
 	added        int             // songs that the user added here
-	swaps        int             // how often a song got other audio
-	orphans      int             // tracks that may stay without a song, because it was deleted during a replacement
-	ownSongs     map[int64]bool  // the same
-	deletedHere  map[string]bool // by track
-	deletedThere map[int64]bool  // whether the song has to stay here
-	gone         map[int64]bool  // deleted there, and still here
+	swaps        int             // how often a song got other audio, or lost the new track that had it
+	strays       map[string]bool // the hashes of files whose track may stay without a song, because the user changed their mind
+	clock        time.Duration
+	present      map[int64]bool     // the songs after the last step
+	removed      map[int64]bool     // the songs that the user deleted here
+	arrived      int                // songs that were new in iCloud since the last settle
+	editedNew    map[int64]fieldKey // the edits of new versions that aren't confirmed
+	broken       []string           // rules that were broken in between
+	ownSongs     map[int64]bool     // the songs that the user added here
+	deletedHere  map[string]bool    // by track
+	deletedThere map[int64]bool     // whether the song has to stay here
+	gone         map[int64]bool     // deleted there, and still here
 }
 
 func (r *randomRun) note(format string, args ...any) {
@@ -319,6 +332,9 @@ func (r *randomRun) editThere(when string) {
 	}
 	value := r.value(field.name)
 	for _, song := range songs {
+		if r.editedNew[song.ID] == (fieldKey{song.ID, field.name}) {
+			continue // The edit of the new track wins.
+		}
 		r.note("%sthere: %s of song %d becomes %q", when, field.name, song.ID, value)
 		r.there[fieldKey{song.ID, field.name}] = value
 		r.apple.edit(*song.ICloudID, func(t *cloudlibrary.TrackItem) { field.there(t, value) })
@@ -329,7 +345,15 @@ func (r *randomRun) editThere(when string) {
 }
 
 func (r *randomRun) step() {
-	switch n := r.IntN(112); {
+	n := r.IntN(124)
+	if r.replaces && r.IntN(3) > 0 {
+		n = []int{100, 71, 71, 71, 112, 112, 112, 33, 0, 58, 120}[r.IntN(11)]
+	}
+	switch {
+	case n >= 120:
+		r.wait()
+	case n >= 112:
+		r.touchVersions()
 	case n >= 100:
 		r.swap("")
 	case n < 33:
@@ -387,45 +411,39 @@ func (r *randomRun) step() {
 		r.must(r.lib.EnableICloudSync(r.t.Context(), "a", true))
 		r.pull()
 	case n < 94:
-		title := r.value("title")
-		r.note("new here: %s", title)
+		title, artist := r.value("title"), "Artist 0"
+		if twin, ok := r.pick(); ok && r.IntN(3) == 0 {
+			title, artist = twin.Name, strings.ReplaceAll(twin.Artist, ", ", " & ")
+		}
+		r.note("new here: %s by %s", title, artist)
+		before := r.shown()
 		r.addSong(title)
-		song := r.song(title)
-		r.save(song, func(in *models.UpdateSongInput) { in.ArtistIDs = r.artists("Artist 0") })
+		for id, song := range r.shown() {
+			if _, ok := before[id]; !ok {
+				r.save(song.SongReadable, func(in *models.UpdateSongInput) { in.ArtistIDs = r.artists(artist) })
+				r.ownSongs[id] = true
+			}
+		}
 		r.added++
-		r.ownSongs[song.ID] = true
 	case n < 97:
 		title := r.value("title")
 		r.note("new there: %s", title)
+		r.arrived++
 		r.apple.add(cloudlibrary.TrackItem{Title: title, Artist: r.value("artist"), Album: r.value("album"), Genre: r.value("genre")})
 	case n < 98 && r.IntN(3) > 0:
 		// One at a time, because many at once are a suspicion.
 		if song, ok := r.pick(); ok && song.ICloudID != nil && len(r.deletedThere) == 0 && r.apple.track(*song.ICloudID).CloudID != 0 {
-			if r.hasNewVersion(song.ID) { // The song is still there, with its new track.
-				r.note("old version of song %d deleted there", song.ID)
-				r.before[song.ID] = nil
-				for _, field := range randomFields {
-					delete(r.there, fieldKey{song.ID, field.name})
-				}
-			} else {
-				r.note("song %d deleted there", song.ID)
-				open, err := r.lib.ICloudReplacements(r.t.Context(), r.apple.account, song.ID)
-				r.must(err)
-				if len(open) > 0 && open[0].State == models.ReplacementLinked {
-					r.orphans++ // The old version was still to be deleted, and stays without the new one.
-				}
-				r.deletedThere[song.ID] = r.ownSongs[song.ID] || slices.Contains(r.edits(), song.ID)
-			}
-			r.apple.remove(*song.ICloudID)
+			r.deleteThere(song)
 		}
 	case n < 98:
 		if song, ok := r.pick(); ok && song.ICloudID != nil {
 			r.note("song %d deleted here", song.ID)
 			r.deletedHere[*song.ICloudID] = true
-			if open, err := r.lib.ICloudReplacements(r.t.Context(), r.apple.account, song.ID); err != nil || len(open) > 0 {
-				r.must(err)
-				r.orphans += len(open)
+			r.abandon(song.ID, r.open(song.ID))
+			for _, o := range r.open(song.ID) {
+				r.deletedHere[o.OldID] = true
 			}
+			r.removed[song.ID] = true
 			delete(r.before, song.ID)
 			delete(r.deletedThere, song.ID)
 			delete(r.albums, song.ID)
@@ -457,16 +475,184 @@ func (r *randomRun) edits() []int64 {
 	})
 }
 
-// hasNewVersion reports whether a replacement was interrupted after its upload arrived.
-func (r *randomRun) hasNewVersion(songID int64) bool {
-	open, err := r.lib.ICloudReplacements(r.t.Context(), r.apple.account, songID)
+func (r *randomRun) open(songID int64) []models.ICloudReplacement {
+	open, err := r.lib.ICloudReplacements(context.Background(), r.apple.account, songID)
 	r.must(err)
-	return slices.ContainsFunc(open, func(o models.ICloudReplacement) bool {
-		return (o.State == models.ReplacementUploading || o.State == models.ReplacementUploaded) &&
-			slices.ContainsFunc(r.apple.tracks, func(t cloudlibrary.TrackItem) bool {
-				return t.Title == o.Title && t.UniversalID != o.OldID && !slices.Contains(o.Before, t.CloudID)
-			})
+	return open
+}
+
+// newTrack returns the track of a replacement that was interrupted after its upload arrived.
+func (r *randomRun) newTrack(songID int64) string {
+	for _, o := range r.open(songID) {
+		if o.State != models.ReplacementUploading && o.State != models.ReplacementUploaded {
+			continue
+		}
+		for _, track := range r.apple.tracks {
+			if track.UniversalID != o.OldID && hash(r.apple.audio[track.CloudID]) == o.Version.Hash && !slices.Contains(o.Version.Before, track.CloudID) {
+				return track.UniversalID
+			}
+		}
+	}
+	return ""
+}
+
+// oldTrack returns the track that is still to be deleted, because the song has a new one.
+func (r *randomRun) oldTrack(songID int64) string {
+	for _, o := range r.open(songID) {
+		if o.State == models.ReplacementLinked && r.apple.track(o.OldID).CloudID != 0 {
+			return o.OldID
+		}
+	}
+	return ""
+}
+
+func hash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// abandon notes that a new version that is on its way may stay in iCloud without a song.
+func (r *randomRun) abandon(songID int64, open []models.ICloudReplacement) {
+	for _, o := range open {
+		if o.Version != nil && o.State != models.ReplacementLinked {
+			r.strays[o.Version.Hash] = true
+			delete(r.there, r.editedNew[songID])
+			if r.apple.track(o.OldID).CloudID == 0 {
+				r.deletedThere[songID] = true // Only the new version was left.
+			}
+		}
+	}
+}
+
+// forget is for a song whose track the user deleted while there was another one. An edit of that
+// can be lost.
+func (r *randomRun) forget(songID int64) {
+	r.before[songID] = nil
+	for _, field := range randomFields {
+		key := fieldKey{songID, field.name}
+		if _, there := r.there[key]; there {
+			delete(r.there, key)
+			delete(r.here, key) // It can have been the earlier one.
+		}
+	}
+}
+
+// wait makes uploads that got no answer count as lost. Apple's list is up to date by then.
+func (r *randomRun) wait() {
+	r.apple.set(func() {
+		for id := range r.apple.hidden {
+			r.apple.reveal(id)
+		}
 	})
+	r.clock += 2 * time.Hour
+	r.note("two hours later")
+}
+
+// deleteThere deletes the song's track in Apple Music.
+func (r *randomRun) deleteThere(song models.SongReadable) {
+	switch old := r.oldTrack(song.ID); {
+	case r.newTrack(song.ID) != "": // The song is still there, with its new track.
+		r.note("old version of song %d deleted there", song.ID)
+		r.forget(song.ID)
+	case old != "": // It gets the old one back.
+		r.note("new version of song %d deleted there", song.ID)
+		r.swaps++
+		r.forget(song.ID)
+	default:
+		r.note("song %d deleted there", song.ID)
+		r.deletedThere[song.ID] = r.ownSongs[song.ID] || slices.Contains(r.edits(), song.ID)
+	}
+	r.apple.remove(*song.ICloudID)
+}
+
+// touchVersions does something with a track that a replacement is busy with, while there are two.
+func (r *randomRun) touchVersions() {
+	for _, song := range r.songs() {
+		if r.apple.track(deref(song.ICloudID)).CloudID == 0 {
+			continue
+		}
+		if id := r.newTrack(song.ID); id != "" {
+			switch r.IntN(4) {
+			case 0:
+				r.note("unconfirmed version of song %d deleted there", song.ID)
+				r.swaps++
+				delete(r.there, r.editedNew[song.ID])
+				r.apple.remove(id)
+			case 1:
+				r.deleteThere(song)
+			default:
+				// If most of the details are edited, it can't be told from an upload of the user.
+				if _, edited := r.there[r.editedNew[song.ID]]; !edited {
+					r.editedNew[song.ID] = r.editTrackThere(song, id, "unconfirmed")
+				}
+			}
+			return
+		}
+		if id := r.oldTrack(song.ID); id != "" {
+			if r.IntN(4) == 0 {
+				r.deleteThere(song)
+			} else {
+				r.editTrackThere(song, id, "old")
+			}
+			return
+		}
+	}
+}
+
+// editTrackThere edits the one of a song's two tracks that the song doesn't have. Only a field that
+// nobody else touches has a clear result.
+func (r *randomRun) editTrackThere(song models.SongReadable, id, which string) (edited fieldKey) {
+	field := randomFields[r.IntN(len(randomFields))]
+	key, value := fieldKey{song.ID, field.name}, r.value(field.name)
+	_, here := r.here[key]
+	_, there := r.there[key]
+	if here || there || field.name == "album" || field.name == "albumArtist" || field.read(r.apple.track(id)) != field.read(r.apple.track(*song.ICloudID)) {
+		return edited
+	}
+	r.note("there: %s of the %s version of song %d becomes %q", field.name, which, song.ID, value)
+	r.there[key] = value
+	r.apple.edit(id, func(t *cloudlibrary.TrackItem) { field.there(t, value) })
+	return key
+}
+
+// checkDeletion runs before the app deletes a track.
+func (r *randomRun) checkDeletion(cloudIDs []uint32) {
+	conn, _, err := openLibrary()
+	r.must(err)
+	defer conn.Close()
+	for _, cloudID := range cloudIDs {
+		i := slices.IndexFunc(r.apple.tracks, func(t cloudlibrary.TrackItem) bool { return t.CloudID == cloudID })
+		if i < 0 {
+			continue
+		}
+		id := r.apple.tracks[i].UniversalID
+		var used bool
+		r.must(conn.QueryRow(`SELECT EXISTS (SELECT 1 FROM songs WHERE icloud_id = ?1 UNION ALL SELECT 1 FROM icloud_tracks WHERE track_id = ?1 AND song_id IS NOT NULL)`, id).Scan(&used))
+		if used {
+			r.broken = append(r.broken, "deleted track "+id+", which a song has")
+		}
+		var state, songTrack string
+		if err := conn.QueryRow(`SELECT r.state, s.icloud_id FROM icloud_replacements r JOIN songs s ON s.id = r.song_id WHERE r.old_track_id = ?`, id).Scan(&state, &songTrack); err != nil {
+			r.broken = append(r.broken, "deleted track "+id+" without a replacement")
+		} else if state != "linked" || !slices.Contains(r.apple.downloads, songTrack) || r.apple.track(songTrack).CloudID == 0 {
+			r.broken = append(r.broken, fmt.Sprintf("deleted track %s of a replacement that is %s, with the unverified track %s", id, state, songTrack))
+		}
+	}
+}
+
+// checkSongs runs after each step.
+func (r *randomRun) checkSongs() {
+	now := map[int64]bool{}
+	for _, song := range r.songs() {
+		now[song.ID] = true
+	}
+	for id := range r.present {
+		stays, deleted := r.deletedThere[id]
+		if !now[id] && !r.removed[id] && (!deleted || stays) {
+			r.broken = append(r.broken, fmt.Sprintf("song %d disappeared after %q", id, r.log[len(r.log)-1:]))
+		}
+	}
+	r.present = now
 }
 
 // swap gives a song other audio, or the audio from before.
@@ -477,7 +663,12 @@ func (r *randomRun) swap(when string) {
 	}
 	r.swaps++
 	if r.IntN(3) == 0 {
+		open := r.open(song.ID)
 		if err := r.lib.UndoReplaceAudio(context.Background(), song.ID); err == nil {
+			still := r.open(song.ID)
+			r.abandon(song.ID, slices.DeleteFunc(open, func(o models.ICloudReplacement) bool {
+				return slices.ContainsFunc(still, func(s models.ICloudReplacement) bool { return s.OldID == o.OldID && s.Version != nil })
+			}))
 			r.note("%sundo of the audio of song %d", when, song.ID)
 			if r.deletedThere[song.ID] && !r.ownSongs[song.ID] && !slices.Contains(r.edits(), song.ID) {
 				r.deletedThere[song.ID] = false // Nothing is left that Apple doesn't have.
@@ -573,6 +764,7 @@ func isSingle(album string) bool { return strings.HasSuffix(album, " - Single") 
 func (r *randomRun) settle() (problems []string) {
 	r.calm, r.apple.onList = true, nil
 	r.apple.set(func() { r.apple.onWrite = nil })
+	r.wait()
 	defer func() { r.calm = false }()
 	problem := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	for range 2 {
@@ -629,16 +821,29 @@ func (r *randomRun) settle() (problems []string) {
 		}
 	}
 	for _, track := range r.apple.tracks {
-		if byTrack[track.UniversalID] == 0 && !r.deletedHere[track.UniversalID] {
-			if r.orphans--; r.orphans < 0 {
-				problem("track %q isn't here", track.Title)
-			}
-			r.deletedHere[track.UniversalID] = true
+		if byTrack[track.UniversalID] == 0 && !r.deletedHere[track.UniversalID] && !r.strays[hash(r.apple.audio[track.CloudID])] {
+			problem("track %s %q isn't here", track.UniversalID, track.Title)
 		}
 	}
+	created := 0
+	for id := range songs {
+		if _, known := r.before[id]; !known && !r.ownSongs[id] {
+			created++
+		}
+	}
+	if created > r.arrived {
+		problem("%d songs came from iCloud instead of %d", created, r.arrived)
+	}
+	r.arrived = 0
+	problems, r.broken = append(problems, r.broken...), nil
 	if len(r.apple.uploads) > r.added+r.swaps {
 		problem("%d uploads of %d songs with %d swaps", len(r.apple.uploads), r.added, r.swaps)
 	}
+	r.present = map[int64]bool{}
+	for id := range songs {
+		r.present[id] = true
+	}
+	clear(r.editedNew)
 	clear(r.deletedThere)
 	clear(r.here)
 	clear(r.there)
@@ -689,7 +894,7 @@ func (r *randomRun) compare(song shownSong, track cloudlibrary.TrackItem, field 
 			return nil // Apple shows the artist then.
 		}
 	case "genre":
-		if there == "" && song.Genre == nil && (!editedHere || editedThere) {
+		if there == "" && song.Genre == nil && (!editedHere || editedThere || mine == "") {
 			return nil // It is that of the album here, which the song only came into.
 		}
 	}
@@ -697,6 +902,8 @@ func (r *randomRun) compare(song shownSong, track cloudlibrary.TrackItem, field 
 		problem("%q here, %q there", got, there)
 	}
 	switch {
+	case field.name == "albumArtist" && editedHere && mine == "":
+		// The song left its album, and if it is in another one, this follows from the others.
 	case field.name == "genre" && editedHere && mine == "" && song.Genre == nil:
 		// A song can't be without a genre in an album that has one.
 	case editedHere && editedThere:
@@ -721,17 +928,25 @@ func (r *randomRun) visitAnotherAccount() (problems []string) {
 	home, songs := r.apple, len(r.songs())
 	other := newFakeApple(fmt.Sprintf("other%d-", r.accounts))
 	for _, track := range home.tracks {
-		if !r.deletedHere[track.UniversalID] {
-			other.add(track)
+		if stray := r.strays[hash(home.audio[track.CloudID])]; !stray && !r.deletedHere[track.UniversalID] {
+			if other.add(track); home.audio[track.CloudID] != nil {
+				other.audio[other.nextID] = home.audio[track.CloudID]
+			}
 		}
 	}
 	r.signIn(&unreliableApple{fakeApple: other, failure: func() string { return "" }})
+	// Nobody knows which audio the songs have there, if their upgrades didn't change the length.
+	upgraded := 0
+	conn, _, err := openLibrary()
+	r.must(err)
+	r.must(conn.QueryRow(`SELECT COUNT(DISTINCT song_id) FROM replaced_files`).Scan(&upgraded))
+	conn.Close()
 	r.must(r.lib.EnableICloudSync(r.t.Context(), other.account, true))
 	r.pull()
 	r.push()
-	if n := len(other.edits) + len(other.uploads) + len(other.downloads); n != 0 || len(r.songs()) != songs {
-		problems = append(problems, fmt.Sprintf("the same songs in another account: %d edits, uploads and downloads, and %d songs instead of %d",
-			n, len(r.songs()), songs))
+	if len(other.uploads) > upgraded || upgraded == 0 && len(other.edits)+len(other.downloads) != 0 || len(r.songs()) != songs {
+		problems = append(problems, fmt.Sprintf("the same songs in another account: %d edits, %d uploads and %d downloads, and %d songs instead of %d",
+			len(other.edits), len(other.uploads), len(other.downloads), len(r.songs()), songs))
 	}
 	r.signIn(home)
 	r.pull()
@@ -742,6 +957,7 @@ func (r *randomRun) signIn(apple *unreliableApple) {
 	r.icloudSync.Close()
 	r.forgetStatuses()
 	r.apple = apple
+	apple.onDelete = r.checkDeletion
 	r.syncedApp.apple.Store(apple.fakeApple)
 	options := r.icloudSync.Options
 	options.Open = func() (icloudsync.Remote, error) { return apple, nil }
@@ -759,9 +975,10 @@ func (r *randomRun) signIn(apple *unreliableApple) {
 }
 
 func newRandomRun(t *testing.T, seed uint64) *randomRun {
-	r := &randomRun{Rand: rand.New(rand.NewPCG(seed, 0)), calm: true,
+	r := &randomRun{Rand: rand.New(rand.NewPCG(seed, 0)), calm: true, replaces: seed%2 == 0,
 		before: map[int64]map[string]string{}, here: map[fieldKey]string{}, there: map[fieldKey]string{}, albums: map[int64]models.Album{},
 		artistIDs: map[string]int64{}, producerIDs: map[string]int64{}, ownSongs: map[int64]bool{},
+		strays: map[string]bool{}, editedNew: map[int64]fieldKey{}, removed: map[int64]bool{},
 		deletedHere: map[string]bool{}, deletedThere: map[int64]bool{}, gone: map[int64]bool{}}
 	fake := newFakeApple("a")
 	for i := range 5 {
@@ -770,6 +987,14 @@ func newRandomRun(t *testing.T, seed uint64) *randomRun {
 			TrackNumber: uint16(i), AlbumArtist: []string{"", "Artist 1", "Various"}[r.IntN(3)], Genre: r.value("genre"), Year: 2000, Composer: "Unknown"})
 	}
 	r.syncedApp = newSyncedApp(t, fake)
+	r.arrived = len(fake.tracks)
+	r.syncer.Now = func() time.Time { return time.Now().Add(r.clock) }
+	fake.lag = func() int {
+		if r.calm {
+			return 0
+		}
+		return max(0, r.IntN(8)-3)
+	}
 	r.signIn(&unreliableApple{fakeApple: fake, failure: func() string {
 		if r.calm {
 			return ""
@@ -803,6 +1028,7 @@ func TestRandomSync(t *testing.T) {
 				r.calm, r.log = false, nil
 				for range 1 + r.IntN(10) {
 					r.step()
+					r.checkSongs()
 				}
 				if problems = r.settle(); len(problems) == 0 && r.IntN(4) == 0 {
 					r.note("another account")

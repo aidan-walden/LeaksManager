@@ -43,7 +43,7 @@ CREATE INDEX replaced_files_song ON replaced_files(song_id);
 
 -- Tracks in iCloud that still have the audio from before an upgrade. The protocol can't
 -- replace audio, so a new track takes the place of the old one. A row lasts until the old
--- track is deleted, so that nothing is uploaded twice or forgotten.
+-- track is deleted, or until the song has its earlier file again.
 CREATE TABLE icloud_replacements (
     old_track_id TEXT PRIMARY KEY NOT NULL,
     account TEXT, -- NULL if the song only has an ID
@@ -51,26 +51,38 @@ CREATE TABLE icloud_replacements (
     song_id INTEGER REFERENCES songs(id) ON DELETE SET NULL,
     had_file TEXT NOT NULL, -- the file that the old track has
     -- wanted:    nothing has happened yet
-    -- elsewhere: Apple doesn't list the old track, so there is nothing to replace
+    -- elsewhere: Apple doesn't list the old track. If it does again, this is wanted again.
+    -- kept:      the old track can't be replaced. Another upgrade tries again.
     -- uploading: a new track may exist
     -- uploaded:  it does, but it isn't certain that it is all right
     -- linked:    the song has the new track. The old one has to be deleted.
     state TEXT NOT NULL DEFAULT 'wanted',
     old_duration_ms INTEGER NOT NULL DEFAULT 0,
-    old_tags TEXT NOT NULL DEFAULT '{}', -- what the old track said when the new one was made from it
-    title TEXT NOT NULL DEFAULT '',      -- of the new track
-    duration_ms INTEGER NOT NULL DEFAULT 0,
-    sent_file TEXT NOT NULL DEFAULT '',
-    sent_hash TEXT NOT NULL DEFAULT '',  -- the user can edit the tags of the file during the upload
-    before TEXT NOT NULL DEFAULT '[]',   -- the cloud IDs with that title that aren't the new track
-    new_cloud_id INTEGER,
-    new_track_id TEXT,
-    push TEXT,                           -- what was sent, as JSON
-    -- When the new track turned up in a list, because an upload never reported back. 0 if it did.
-    adopted_at INTEGER NOT NULL DEFAULT 0
+    -- The upload that the last three states are about.
+    version_id INTEGER REFERENCES icloud_new_versions(id) ON DELETE SET NULL
 );
 CREATE INDEX icloud_replacements_song ON icloud_replacements(song_id);
+
+-- The uploads of new versions. Apple's list can lag behind, so one that got no answer can turn
+-- up long after the app gave up on it, or after its song is gone. A row lasts until then, or
+-- for a month, so that its track never becomes a song of its own.
+CREATE TABLE icloud_new_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    account TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    data TEXT NOT NULL -- models.ICloudNewVersion as JSON
+);
 
 -- The file that was sent. If the song has another one by the time that its track is found, the
 -- track has to get that audio.
 ALTER TABLE icloud_uploads ADD COLUMN file TEXT NOT NULL DEFAULT '';
+-- When the upload began, or 0 if an earlier version of the app didn't note it. For a while after that the song isn't
+-- uploaded again, because Apple's list can lag behind.
+ALTER TABLE icloud_uploads ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0;
+-- 1 if the song got its track from another upload. If this one turns up too, it is ignored.
+ALTER TABLE icloud_uploads ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+
+-- Apple's name for the artwork of a track, now and when the song got the track. Only the user
+-- can change it, in Apple Music.
+ALTER TABLE icloud_tracks ADD COLUMN artwork TEXT NOT NULL DEFAULT '';
+ALTER TABLE icloud_tracks ADD COLUMN artwork_seen TEXT NOT NULL DEFAULT '';

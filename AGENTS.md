@@ -97,6 +97,8 @@ The checkbox in Settings → Apple Music brings the user's uploads from iCloud d
 - **`base` never has a made-up value.** `songValues.own` is what the user entered on the song or its album, and is blank where the app fills a gap (the album artist of a song without an album, the name of an automatic single). Only a change of `own` is an edit. A made-up value follows the value that it is made from (`followers`), if Apple's does too. It is only sent after another look at Apple's list (`ICloudPush.MadeUp`), or it could replace what the user set there during the push. A key that `base` lacks is unknown, and counts as an edit unless both sides are equal.
 - A push first merges (`PrepareICloudPush`), then sends only the fields that changed here (`Song.Edit`).
 - An upload is noted in `icloud_uploads` before it starts. If its answer is lost, `linkLostUploads` finds the track, in a push or in the sync, and nothing is uploaded or downloaded twice.
+- **Apple's list can lag behind an upload, so "not listed" never means "not there".** A song with an unanswered upload isn't uploaded again within an hour (`lostAfter`), and one with a known ID only if Apple doesn't find that either. An upload that turns up after another one took its place is ignored.
+- A song that is linked by its name can get a track with the audio from before an upgrade (`linkByName`). Then it wants a replacement. Songs with the same name are told apart by the album, then by what they are called and how long they are now.
 - An album that the user renames in Apple Music for all of its songs at once is renamed here. Otherwise the song moves to a new album that takes over the genre, year and artwork. An album that this leaves empty is only deleted if the sync created it (`icloud_albums`). What it has comes along first (`completeICloudAlbum`).
 - `songs.change_count` goes up with every change that has to be pushed. Read it before a push and pass it on to mark the song as synced, or an edit made during the push is lost.
 - **`linkICloudTrack` is the only place that makes a song and a track one.** It sets the snapshots, `songs.icloud_id`, and replaces the song's earlier track.
@@ -106,7 +108,7 @@ The checkbox in Settings → Apple Music brings the user's uploads from iCloud d
 - One song that fails must not hold up the others: put it off with `DelayICloudTrack`. `icloud_unready` has the songs that Apple lists without an ID yet.
 - A trigger records songs that the user deletes here in `icloud_deleted`, so they never come back.
 - All state is per account. The two directions never run at once: a push calls `Pause`, which interrupts the sync.
-- After a change to the merge, run `TestRandomSync` with more seeds; its comment says how.
+- After a change to the merge or to the replacements, run `TestRandomSync` with more seeds; its comment says how.
 - Go reports the status with the `icloud-sync` event. The renderer compares revisions, and doesn't refresh while a dialog or menu is open.
 
 ## Upgrades
@@ -120,10 +122,11 @@ Finds better files in the sheets for songs of the library (`internal/catalog/upg
 - Results are in `song_upgrades`, with a fingerprint of the song's file and the sheet's claims. The same result isn't found out or offered twice. The migration explains the states.
 - An offer stays when a later check fails, and follows the sheet and the song's name (`reviewOffers`). The renderer sends the `Revision` that the user saw, and another one is refused.
 - `Library.ReplaceAudio` is the only way to swap a file: complete new file, then the database, then the old file goes to `replaced/`. `FinishUpgrades` repeats the last step after a crash. A song in the Music app keeps its old file in place.
-- The swap changes nothing in iCloud and doesn't reset `synced`. It adds a row to `icloud_replacements`, which the next push works off (`internal/applemusic/replace.go`): upload the new track, compare its audio, link it, then delete the old one by its stored ID. **Any doubt keeps the old track.** Save the state before each step that Apple sees, so that a crash never causes a second upload.
-- What the user edits on the old track after the upload is carried over to the new one before the song is linked, and again before the deletion (`CarryOver` in `internal/icloud/replace.go`).
-- A replacement upload has its own record instead of a row in `icloud_uploads`, because `linkLostUploads` links what it finds by name, and here the audio has to be confirmed first.
-- While a replacement is open, the down-sync leaves both tracks alone (`beingUploaded`).
+- The swap changes nothing in iCloud and doesn't reset `synced`. It adds a row to `icloud_replacements`, which the next push works off (`internal/applemusic/replace.go`): upload the new track, compare its audio, link it, then delete the old one by its stored ID. **Any doubt keeps the old track**, and so does another song that has it. Save the state before each step that Apple sees, so that a crash never causes a second upload.
+- **No state of a replacement may hold up the song's details or be without a way out.** What can't be replaced is `kept` until the next upgrade. An undo drops a replacement that isn't linked yet and leaves both tracks alone. If the user deletes the new track before the old one is gone, the song gets the old one back (`unlinkICloudReplacement`).
+- Each upload of a new version has a row in `icloud_new_versions` until it is linked or a month old, also after the app gave up on it, so that a late one never becomes a song of its own. While its number is unknown, every similar track is left alone (`MayBe`), until a push finds out by the audio and the details (`isVersion`). The user's own upload of the same song must not be taken for it. It isn't in `icloud_uploads`, because `linkLostUploads` links what it finds by name.
+- What the user edits on the old track after the upload is carried over to the new one before the song is linked, and again before the deletion (`CarryOver` in `internal/icloud/replace.go`). `OldTags` moves on each time, or an edit would be carried over twice.
+- The new track takes over what only iCloud has: the rating, and the artwork if the song has none here or the user chose another one there. If that can't be read, nothing is uploaded.
 - The player loads files as blobs, because WebKitGTK can't play from Wails's own URL scheme.
 
 ## Database & Migrations

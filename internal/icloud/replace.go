@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,12 +23,14 @@ import (
 type Reader interface {
 	Lookup(ctx context.Context, ids []string, report func(map[string]models.ICloudLookup) error) error
 	Download(ctx context.Context, id string, dst io.Writer) (artworkURL string, err error)
+	TrackArtwork(ctx context.Context, id string) ([]byte, error)
 }
 
 // ReadWith gives the library a way to look at single tracks.
 func (l *Library) ReadWith(reader Reader) { l.reader = reader }
 
-var errFormat = errors.New("Apple Music doesn't accept this file's format")
+// ErrFormat means that Apple doesn't take a file, which it didn't get then.
+var ErrFormat = errors.New("Apple Music doesn't accept this file's format")
 
 var errNoReader = errors.New("Apple Music can't be asked about single songs right now")
 
@@ -52,16 +55,6 @@ func (l *Library) Uploaded(cloudID uint32) *models.ICloudTrack {
 		return new(toTrack(l.tracks[i]))
 	}
 	return nil
-}
-
-// WithTitle returns the tracks that have a title.
-func (l *Library) WithTitle(title string) (tracks []models.ICloudTrack) {
-	for _, t := range l.tracks {
-		if t.Title == title {
-			tracks = append(tracks, toTrack(t))
-		}
-	}
-	return tracks
 }
 
 // Kind asks Apple what a track is.
@@ -91,6 +84,14 @@ func (l *Library) Download(ctx context.Context, id string, dst io.Writer) error 
 	return err
 }
 
+// TrackArtwork returns the artwork that Apple has for an uploaded track, or nil.
+func (l *Library) TrackArtwork(ctx context.Context, id string) ([]byte, error) {
+	if l.reader == nil {
+		return nil, errNoReader
+	}
+	return l.reader.TrackArtwork(ctx, id)
+}
+
 // NewVersion is a file to upload next to the track that it will replace.
 type NewVersion struct {
 	OldID string
@@ -102,7 +103,7 @@ type NewVersion struct {
 	Cover []byte
 }
 
-// UploadFailure says what is left of an upload that failed.
+// UploadFailure says what is left of an upload that certainly failed.
 type UploadFailure struct {
 	// CloudID is of a track without audio that is still there, or 0.
 	CloudID uint32
@@ -111,6 +112,26 @@ type UploadFailure struct {
 
 func (e *UploadFailure) Error() string { return e.Err.Error() }
 func (e *UploadFailure) Unwrap() error { return e.Err }
+
+// uploadError tells the uploads that certainly failed from those that may have arrived. The SDK
+// has a *PartialUploadError once the audio is on its way. Before that, an answer from Apple, or no
+// connection at all, says that it isn't there.
+func uploadError(err error) error {
+	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok {
+		failure := &UploadFailure{Err: friendly(partial.Err)}
+		if !partial.CleanedUp {
+			failure.CloudID = partial.CloudID
+		}
+		return failure
+	}
+	_, refused := errors.AsType[*cloudlibrary.ProtocolError](err)
+	_, unknownHost := errors.AsType[*net.DNSError](err)
+	network, ok := errors.AsType[*net.OpError](err)
+	if refused || unknownHost || ok && network.Op == "dial" {
+		return &UploadFailure{Err: friendly(err)}
+	}
+	return friendly(err)
+}
 
 // Tags returns the values that a new version will have, and its duration in milliseconds.
 func (l *Library) Tags(v NewVersion) (tags models.ICloudTags, ms int, err error) {
@@ -144,7 +165,7 @@ func (l *Library) UploadNewVersion(ctx context.Context, v NewVersion) (models.IC
 		return models.ICloudTrack{}, &UploadFailure{Err: err}
 	}
 	if !uploadable(audio) {
-		return models.ICloudTrack{}, &UploadFailure{Err: errFormat}
+		return models.ICloudTrack{}, &UploadFailure{Err: ErrFormat}
 	}
 	req := cloudlibrary.UploadRequest{Audio: audio, Artwork: v.Cover, Metadata: cloudlibrary.UploadMetadata{
 		Title: tags.Title, Artist: tags.Artist, Album: tags.Album, AlbumArtist: tags.AlbumArtist, Genre: tags.Genre,
@@ -157,18 +178,11 @@ func (l *Library) UploadNewVersion(ctx context.Context, v NewVersion) (models.IC
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
 	result, err := l.cloud.Upload(ctx, req)
-	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok {
-		if partial.AudioUploaded {
-			return models.ICloudTrack{CloudID: partial.CloudID, DurationMS: ms, Tags: tags}, nil
-		}
-		failure := &UploadFailure{Err: friendly(partial.Err)}
-		if !partial.CleanedUp {
-			failure.CloudID = partial.CloudID
-		}
-		return models.ICloudTrack{}, failure
+	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok && partial.AudioUploaded {
+		return models.ICloudTrack{CloudID: partial.CloudID, DurationMS: ms, Tags: tags}, nil
 	}
 	if err != nil {
-		return models.ICloudTrack{}, friendly(err)
+		return models.ICloudTrack{}, uploadError(err)
 	}
 	return models.ICloudTrack{ID: result.UniversalID, CloudID: result.CloudID, DurationMS: ms, Tags: tags}, nil
 }
@@ -194,8 +208,9 @@ var (
 // newID is the track that takes its place, and must be there. It works on a new list, because
 // the numbers that a deletion needs belong to that. A track that isn't listed is no error.
 //
-// What the user edited on the old track after the upload goes to the new one first: see CarryOver.
-func (l *Library) Delete(ctx context.Context, oldID, newID string, oldMS int, uploadedWith models.ICloudTags) error {
+// last runs right before the deletion, and stops it with an error. What the user edited on the old
+// track after the upload has to go to the new one there: see CarryOver.
+func (l *Library) Delete(ctx context.Context, oldID, newID string, oldMS int, last func() error) error {
 	if err := l.Refresh(ctx); err != nil {
 		return err
 	}
@@ -216,7 +231,7 @@ func (l *Library) Delete(ctx context.Context, oldID, newID string, oldMS int, up
 	case kind != models.ICloudUploaded:
 		return errors.New("Apple Music doesn't say what the old version is, so it wasn't deleted yet")
 	}
-	if _, err := l.CarryOver(ctx, oldID, newID, uploadedWith); err != nil {
+	if err := last(); err != nil {
 		return err
 	}
 	// Everywhere, because the other mode depends on a setting of the account, and could
@@ -235,19 +250,18 @@ func (l *Library) CarryOver(ctx context.Context, oldID, newID string, uploadedWi
 	if replacement == nil {
 		return models.ICloudTrack{}, ErrNotListed
 	}
-	track := toTrack(*replacement)
 	if old == nil {
-		return track, nil
+		return toTrack(*replacement), nil
 	}
-	late := lateEdits(uploadedWith, toTrack(*old).Tags, track.Tags)
-	if late == (models.ICloudEdit{}) {
-		return track, nil
+	request := trackEdit(replacement.CloudID, lateEdits(uploadedWith, toTrack(*old).Tags, toTrack(*replacement).Tags))
+	if replacement.Rating == 0 {
+		request.Rating = known(old.Rating) // An upload can't have one.
 	}
-	if _, err := l.cloud.EditTracks(ctx, []cloudlibrary.TrackEdit{trackEdit(track.CloudID, late)}); err != nil {
-		return track, friendly(err)
+	if request == (cloudlibrary.TrackEdit{CloudID: replacement.CloudID}) {
+		return toTrack(*replacement), nil
 	}
-	late.Apply(&track.Tags)
-	return track, nil
+	err := l.edit(ctx, request)
+	return toTrack(*replacement), err
 }
 
 // lateEdits returns what changed in the old track since then, except for the fields in which
