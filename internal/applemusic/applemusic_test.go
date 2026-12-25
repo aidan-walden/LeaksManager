@@ -207,6 +207,8 @@ func (c *fakeCloud) Account() string { return "a" }
 
 func (c *fakeCloud) Tracks() []models.ICloudTrack { return make([]models.ICloudTrack, 3) }
 
+func (c *fakeCloud) Refresh(context.Context) error { return nil }
+
 func (c *fakeCloud) Push(_ context.Context, song icloud.Song) (models.ICloudTrack, bool, error) {
 	if song.ID == "" {
 		if err := song.BeforeUpload(); err != nil {

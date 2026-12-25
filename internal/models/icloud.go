@@ -87,6 +87,9 @@ type ICloudPush struct {
 	// Edit has what changed here since both sides agreed. It is nil if that is not known, and
 	// then everything is sent.
 	Edit *ICloudEdit
+	// MadeUp says that Edit has values that the app makes up, such as the name of a single. They
+	// must only replace what Apple has right now, not at the start of a long push.
+	MadeUp bool
 	// The rest belongs together: it is the song as of the push. Values is all that Apple can
 	// get, and Base what the song itself says that Apple has after the push.
 	Values      ICloudTags

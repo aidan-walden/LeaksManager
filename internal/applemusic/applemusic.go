@@ -47,6 +47,7 @@ type Library interface {
 type CloudLibrary interface {
 	Account() string
 	Tracks() []models.ICloudTrack
+	Refresh(ctx context.Context) error
 	Push(ctx context.Context, song icloud.Song) (track models.ICloudTrack, added bool, err error)
 }
 
@@ -225,11 +226,26 @@ func (s *Syncer) pushToMusicApp(ctx context.Context, song *models.SongReadable) 
 	})
 }
 
+func (s *Syncer) refreshTracks(ctx context.Context, cloud CloudLibrary) error {
+	if err := cloud.Refresh(ctx); err != nil {
+		return err
+	}
+	return s.Library.RefreshICloudTracks(ctx, cloud.Account(), cloud.Tracks())
+}
+
 func (s *Syncer) pushToCloud(ctx context.Context, cloud CloudLibrary, song *models.SongReadable) (id string, added bool, err error) {
 	// The change count is read first: a change after that is pushed too, and once more later.
 	push, err := s.Library.PrepareICloudPush(ctx, cloud.Account(), song.ID)
 	if err != nil {
 		return "", false, fmt.Errorf("Failed to load song details: %w", err)
+	}
+	if push.MadeUp { // The user can have set the album in Apple Music since the push began.
+		if err := s.refreshTracks(ctx, cloud); err != nil {
+			return "", false, err
+		}
+		if push, err = s.Library.PrepareICloudPush(ctx, cloud.Account(), song.ID); err != nil {
+			return "", false, fmt.Errorf("Failed to load song details: %w", err)
+		}
 	}
 	tags, path, err := s.Library.SongTags(ctx, song.ID)
 	if err != nil {
