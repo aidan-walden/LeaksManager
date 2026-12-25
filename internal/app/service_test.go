@@ -36,16 +36,17 @@ func newTestService(t *testing.T) *Service {
 // Every exported method is callable from the page, so adding one should be deliberate.
 func TestServiceExposesOnlyTheRendererAPI(t *testing.T) {
 	want := []string{
-		"AddCatalogSource", "CancelAppleSignIn", "CancelCatalogDownloads", "ChooseCatalogAlbum", "CleanupFiles",
-		"ClearFinishedCatalogDownloads", "CreateAlbum", "CreateArtist", "CreateProducerWithAliases",
-		"CreateSongsWithMetadata", "DeleteAlbum", "DeleteProducer", "DeleteSong", "GetAppleAccount",
-		"GetCatalogDownloads", "GetCatalogSongs", "GetCatalogSources", "GetCatalogTab", "GetICloudSync", "GetInitialData",
-		"GetSongsCount", "GetSongsReadable", "PreviewCatalogSource",
-		"RefreshCatalogTab", "RemoveCatalogSource", "ResolveCatalogArtists", "SetCatalogMainArtist", "SetICloudSync",
-		"ShowInFileExplorer", "SignInToApple", "SignOutOfApple", "StartCatalogDownloads",
-		"SubmitAppleCode", "SyncSongsToAppleMusic", "UpdateAlbum", "UpdateProducerWithAliases",
-		"UpdateSettings", "UpdateSong", "UploadAlbumArt", "UploadAndExtractMetadata", "UploadSongAgain",
-		"UseAppleSecurityKey", "WriteAlbumMetadata", "WriteProducerMetadata", "WriteSongMetadata",
+		"AddCatalogSource", "ApplyUpgrades", "CancelAppleSignIn", "CancelCatalogDownloads", "CancelUpgradeCheck",
+		"ChooseCatalogAlbum", "CleanupFiles", "ClearFinishedCatalogDownloads", "ContinueUpgradeCheck", "CreateAlbum",
+		"CreateArtist", "CreateProducerWithAliases", "CreateSongsWithMetadata", "DeleteAlbum", "DeleteProducer",
+		"DeleteReplacedFiles", "DeleteSong", "DismissUpgrades", "GetAppleAccount", "GetCatalogDownloads",
+		"GetCatalogSongs", "GetCatalogSources", "GetCatalogTab", "GetICloudSync", "GetInitialData", "GetSongsCount",
+		"GetSongsReadable", "GetUpgrades", "PreviewCatalogSource", "RefreshCatalogTab", "RemoveCatalogSource",
+		"ResolveCatalogArtists", "SetCatalogMainArtist", "SetICloudSync", "ShowInFileExplorer", "SignInToApple",
+		"SignOutOfApple", "StartCatalogDownloads", "StartUpgradeCheck", "SubmitAppleCode", "SyncSongsToAppleMusic",
+		"UndoUpgrade", "UpdateAlbum", "UpdateProducerWithAliases", "UpdateSettings", "UpdateSong", "UploadAlbumArt",
+		"UploadAndExtractMetadata", "UploadSongAgain", "UseAppleSecurityKey", "UseFileForUpgrade",
+		"WriteAlbumMetadata", "WriteProducerMetadata", "WriteSongMetadata",
 	}
 	var got []string
 	for method := range reflect.TypeFor[*Service]().Methods() {

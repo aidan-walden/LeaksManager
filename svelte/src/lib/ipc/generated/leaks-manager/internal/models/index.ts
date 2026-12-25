@@ -6,7 +6,10 @@ export {
     CatalogDownloadStatus,
     CatalogProblemKind,
     ICloudSyncState,
-    SyncStatus
+    SyncStatus,
+    UpgradeCertainty,
+    UpgradeCheckState,
+    UpgradeICloud
 } from "./models.js";
 
 export type {
@@ -44,6 +47,8 @@ export type {
     Producer,
     ProducerAlias,
     ProducerWithAliases,
+    ReplacedFiles,
+    ReplacedSong,
     Settings,
     Song,
     SongImportDraft,
@@ -55,5 +60,11 @@ export type {
     UpdateProducerInput,
     UpdateSettingsInput,
     UpdateSongInput,
+    Upgrade,
+    UpgradeCheck,
+    UpgradeFailure,
+    UpgradeFile,
+    UpgradeList,
+    UpgradeResult,
     UploadAndExtractResult
 } from "./models.js";

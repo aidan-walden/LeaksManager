@@ -31,6 +31,7 @@ type Cloud interface {
 	ListTracks(ctx context.Context) ([]cloudlibrary.TrackItem, uint32, error)
 	Upload(ctx context.Context, req cloudlibrary.UploadRequest) (*cloudlibrary.UploadResult, error)
 	EditTracks(ctx context.Context, edits []cloudlibrary.TrackEdit) (uint32, error)
+	DeleteTracks(ctx context.Context, cloudIDs []uint32, mode cloudlibrary.DeleteMode) (uint32, error)
 }
 
 // Song is a song to put in the iCloud Music Library.
@@ -56,6 +57,7 @@ type Library struct {
 	account string
 	cloud   Cloud
 	tracks  []cloudlibrary.TrackItem // as of the start of the sync
+	reader  Reader                   // only for replacing tracks
 }
 
 // OpenLibrary loads the library. account is its Account.Key.
@@ -165,7 +167,7 @@ func (l *Library) find(song Song) *cloudlibrary.TrackItem {
 	return nil
 }
 
-// newUpload refuses OGG, which the protocol has no format for.
+// newUpload refuses the formats that the protocol doesn't have.
 func newUpload(song Song) (cloudlibrary.UploadRequest, error) {
 	name := filepath.Base(song.Path)
 	audio, err := os.ReadFile(song.Path)
@@ -174,6 +176,9 @@ func newUpload(song Song) (cloudlibrary.UploadRequest, error) {
 	}
 	if strings.HasPrefix(string(audio[:min(4, len(audio))]), "OggS") {
 		return cloudlibrary.UploadRequest{}, errors.New("Apple Music doesn't accept OGG files")
+	}
+	if !uploadable(audio) {
+		return cloudlibrary.UploadRequest{}, errFormat
 	}
 	tags := song.Tags
 	req := cloudlibrary.UploadRequest{

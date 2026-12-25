@@ -19,6 +19,7 @@ var errTimeout = errors.New("osascript: exit status 1: AppleEvent timed out. (-1
 
 // fake is both the Library and the Runner, so that calls records their relative order.
 type fake struct {
+	Replacements
 	importOff bool
 	method    models.AppleMusicMethod
 	songs     []*models.SongReadable // nil at index i means song i+1 is missing
@@ -42,6 +43,20 @@ func (f *fake) call(name string) error {
 		}
 	}
 	return f.errs[name]
+}
+
+// Without replacements. Package app tests those.
+
+func (f *fake) RefreshICloudReplacements(context.Context, string, []models.ICloudTrack) error {
+	return nil
+}
+
+func (f *fake) ICloudReplacements(context.Context, string, int64) ([]models.ICloudReplacement, error) {
+	return nil, nil
+}
+
+func (f *fake) OrphanedICloudReplacements(context.Context, string) ([]models.ICloudReplacement, error) {
+	return nil, nil
 }
 
 func (f *fake) GetSettings(context.Context) (models.Settings, error) {
@@ -83,10 +98,13 @@ func (f *fake) RefreshICloudTracks(_ context.Context, _ string, tracks []models.
 }
 
 func (f *fake) PrepareICloudPush(_ context.Context, _ string, id int64) (models.ICloudPush, error) {
-	return f.pushes[id], f.call("prepare")
+	push := f.pushes[id]
+	push.File = "song.mp3"
+	return push, f.call("prepare")
 }
 
 func (f *fake) MarkSongUploaded(_ context.Context, _ string, id int64, track models.ICloudTrack, push models.ICloudPush) error {
+	push.File = ""
 	if !reflect.DeepEqual(push, f.pushes[id]) {
 		return fmt.Errorf("another push: %+v", push)
 	}
@@ -199,8 +217,9 @@ func TestSyncFailsOffMacOS(t *testing.T) {
 }
 
 type fakeCloud struct {
-	pushed []icloud.Song
-	err    error
+	Replacer // not called without a replacement
+	pushed   []icloud.Song
+	err      error
 }
 
 func (c *fakeCloud) Account() string { return "a" }

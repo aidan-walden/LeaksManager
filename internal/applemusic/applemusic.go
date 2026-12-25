@@ -41,6 +41,7 @@ type Library interface {
 	StartICloudUpload(ctx context.Context, account string, songID int64, push models.ICloudPush, tracks []models.ICloudTrack) error
 	MarkSongUploaded(ctx context.Context, account string, songID int64, track models.ICloudTrack, push models.ICloudPush) error
 	MissICloudSong(ctx context.Context, account, trackID string) error
+	Replacements
 }
 
 // CloudLibrary is what a sync needs from *icloud.Library.
@@ -48,6 +49,7 @@ type CloudLibrary interface {
 	Account() string
 	Tracks() []models.ICloudTrack
 	Push(ctx context.Context, song icloud.Song) (track models.ICloudTrack, added bool, err error)
+	Replacer
 }
 
 // Runner runs a command and returns its stdout. Tests replace it.
@@ -65,8 +67,10 @@ type Syncer struct {
 	// GOOS defaults to runtime.GOOS.
 	GOOS string
 
-	// pollDelay defaults to defaultPollDelay. Tests shorten it.
-	pollDelay time.Duration
+	// ConfirmDelay is how long to wait before looking again whether Apple is done with a
+	// change. It has a default, like pollDelay. Tests shorten both.
+	ConfirmDelay time.Duration
+	pollDelay    time.Duration
 }
 
 // Sync pushes every unsynced song to Apple Music. One song's failure is recorded in its
@@ -96,6 +100,9 @@ func (s *Syncer) sync(ctx context.Context, result *models.SyncResult) error {
 		if err := s.Library.RefreshICloudTracks(ctx, cloud.Account(), cloud.Tracks()); err != nil {
 			return err
 		}
+		if err := s.startReplacements(ctx, cloud); err != nil {
+			return err
+		}
 		push = func(ctx context.Context, song *models.SongReadable) (string, bool, error) {
 			return s.pushToCloud(ctx, cloud, song)
 		}
@@ -117,7 +124,7 @@ func (s *Syncer) sync(ctx context.Context, result *models.SyncResult) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		item := s.syncSong(ctx, id, push)
+		item := s.syncSong(ctx, id, push, settings.AppleMusicMethod == models.UnofficialSDK)
 		if err := ctx.Err(); err != nil && item.Status == models.SyncFailed {
 			return err // The song was interrupted; it didn't fail.
 		}
@@ -175,7 +182,7 @@ func (s *Syncer) musicRunning(ctx context.Context) (bool, error) {
 // pushFunc adds a song to Apple Music or updates it, and saves its ID there.
 type pushFunc func(ctx context.Context, song *models.SongReadable) (id string, added bool, err error)
 
-func (s *Syncer) syncSong(ctx context.Context, songID int64, push pushFunc) models.SyncItemResult {
+func (s *Syncer) syncSong(ctx context.Context, songID int64, push pushFunc, toCloud bool) models.SyncItemResult {
 	item := models.SyncItemResult{SongID: songID, Status: models.SyncFailed}
 	failed := func(err error) models.SyncItemResult {
 		slog.ErrorContext(ctx, "Apple Music sync failed", "song_id", songID, "song", item.SongName, "error", err)
@@ -192,7 +199,9 @@ func (s *Syncer) syncSong(ctx context.Context, songID int64, push pushFunc) mode
 	}
 	item.SongName = song.Name
 
-	if err := s.Library.WriteSongTags(ctx, songID); err != nil {
+	// A file that can't have tags can be the latest version of a song that has another one on
+	// its way to iCloud. The upload itself refuses such files.
+	if err := s.Library.WriteSongTags(ctx, songID); err != nil && !(toCloud && !metadata.CanWrite(song.Filepath)) {
 		return failed(fmt.Errorf("Failed to write source metadata: %w", err))
 	}
 	var added bool
@@ -225,21 +234,36 @@ func (s *Syncer) pushToMusicApp(ctx context.Context, song *models.SongReadable) 
 	})
 }
 
+// keepTrackNumber is for a song without an album: its file has no number, or that of a single. In
+// Apple Music it keeps its own, as the sync to the app would otherwise take that for an edit.
+func keepTrackNumber(tags *metadata.Tags, push models.ICloudPush) {
+	if tags.TrackNumber != push.Values.TrackNumber {
+		tags.TrackNumber, tags.TrackTotal = push.Values.TrackNumber, 0
+	}
+}
+
 func (s *Syncer) pushToCloud(ctx context.Context, cloud CloudLibrary, song *models.SongReadable) (id string, added bool, err error) {
+	replaced, err := s.replaceTracks(ctx, cloud, song.ID)
+	if err != nil {
+		return "", false, err
+	}
 	// The change count is read first: a change after that is pushed too, and once more later.
 	push, err := s.Library.PrepareICloudPush(ctx, cloud.Account(), song.ID)
 	if err != nil {
 		return "", false, fmt.Errorf("Failed to load song details: %w", err)
 	}
-	tags, path, err := s.Library.SongTags(ctx, song.ID)
+	if replaced && push.Synced {
+		return push.ID, false, nil
+	}
+	tags, _, err := s.Library.SongTags(ctx, song.ID)
 	if err != nil {
 		return "", false, fmt.Errorf("Failed to load song details: %w", err)
 	}
-	if tags.TrackNumber != push.Values.TrackNumber {
-		// For a song without an album, the file has no number, or that of a single. In Apple
-		// Music it keeps its own, as the sync to the app would otherwise take that for an edit.
-		tags.TrackNumber, tags.TrackTotal = push.Values.TrackNumber, 0
+	path, err := storage.StaticFilePath(s.StaticPath, push.File)
+	if err != nil {
+		return "", false, err
 	}
+	keepTrackNumber(&tags, push)
 	track, added, err := cloud.Push(ctx, icloud.Song{
 		ID: push.ID, Known: push.Known, Edit: push.Edit, InMusicApp: deref(song.AppleMusicID) != "", Path: path, Tags: tags,
 		BeforeUpload: func() error {

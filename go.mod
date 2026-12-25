@@ -3,6 +3,7 @@ module leaks-manager
 go 1.27.5
 
 require (
+	github.com/Eyevinn/mp4ff v0.64.0
 	github.com/SyngUp/amcore-hiro-go v1.36.0
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/godbus/dbus/v5 v5.2.2
@@ -15,10 +16,10 @@ require (
 	golang.org/x/text v0.45.0
 	howett.net/plist v1.0.2-0.20250314012144-ee69052608d9
 	modernc.org/sqlite v1.64.0
+	recursiveai.org/go/oneaudio v1.0.1
 )
 
 require (
-	github.com/Eyevinn/mp4ff v0.64.0 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/coder/websocket v1.8.14 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect

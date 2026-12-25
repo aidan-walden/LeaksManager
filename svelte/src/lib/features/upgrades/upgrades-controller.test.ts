@@ -1,0 +1,133 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Upgrade, UpgradeCheck, UpgradeList } from '$lib/ipc';
+import type { IpcActions } from '$lib/services/ipc-actions.svelte';
+import { describeCheck, describeFile, upgradeWarnings } from './format';
+import { UpgradesController } from './upgrades-controller.svelte';
+
+const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+vi.mock('svelte-sonner', () => ({ toast: toasts }));
+
+const upgrade = (id: number, more: Partial<Upgrade> = {}) =>
+	({
+		id,
+		songId: id,
+		title: `Song ${id}`,
+		certainty: 'confirmed',
+		reasons: [],
+		drawbacks: [],
+		notes: [],
+		theirs: { path: 'uploads/catalog/x.mp3' },
+		canTag: true,
+		icloud: '',
+		inMusicApp: false,
+		...more
+	}) as unknown as Upgrade;
+const check = (revision: number, changes: number, more: Partial<UpgradeCheck> = {}) =>
+	({ revision, changes, state: 'idle', done: 0, total: 0, problems: [], ...more }) as UpgradeCheck;
+const list = (status: UpgradeCheck, ...upgrades: Upgrade[]) =>
+	({ check: status, upgrades, replaced: { songs: [], files: 0 } }) as unknown as UpgradeList;
+
+describe('UpgradesController', () => {
+	const ipc = { getUpgrades: vi.fn(), applyUpgrades: vi.fn(), useFileForUpgrade: vi.fn() };
+	const onLibraryChange = vi.fn();
+	let upgrades: UpgradesController;
+
+	beforeEach(() => {
+		vi.resetAllMocks();
+		vi.useFakeTimers();
+		upgrades = new UpgradesController({
+			ipcActions: ipc as unknown as IpcActions,
+			onLibraryChange
+		});
+	});
+	afterEach(() => vi.useRealTimers());
+
+	it('selects nothing by itself and only counts confirmed ones as such', async () => {
+		ipc.getUpgrades.mockResolvedValue(
+			list(check(1, 1), upgrade(1), upgrade(2, { certainty: 'tradeoff' }))
+		);
+		await upgrades.load();
+		expect(upgrades.chosen).toEqual([]);
+		expect(upgrades.confirmed.map(({ id }) => id)).toEqual([1]);
+	});
+
+	it('loads the list again, once, after events with changes', async () => {
+		ipc.getUpgrades.mockResolvedValue(list(check(1, 1)));
+		await upgrades.load();
+		upgrades.updateCheck(check(2, 1, { state: 'downloading' }));
+		await vi.runAllTimersAsync();
+		expect(ipc.getUpgrades).toHaveBeenCalledTimes(1);
+		ipc.getUpgrades.mockResolvedValue(list(check(4, 3), upgrade(1)));
+		upgrades.updateCheck(check(3, 2));
+		upgrades.updateCheck(check(4, 3));
+		await vi.runAllTimersAsync();
+		expect(ipc.getUpgrades).toHaveBeenCalledTimes(2);
+		expect(upgrades.list?.upgrades).toHaveLength(1);
+	});
+
+	it('ignores what arrives late', async () => {
+		ipc.getUpgrades.mockResolvedValue(list(check(5, 5), upgrade(1)));
+		await upgrades.load();
+		upgrades.updateCheck(check(4, 4, { state: 'downloading' }));
+		expect(upgrades.isChecking).toBe(false);
+		ipc.getUpgrades.mockResolvedValue(list(check(3, 3)));
+		await upgrades.load();
+		expect(upgrades.list?.upgrades).toHaveLength(1);
+	});
+
+	it('forgets a selected offer that is gone', async () => {
+		ipc.getUpgrades.mockResolvedValue(list(check(1, 1), upgrade(1), upgrade(2)));
+		await upgrades.load();
+		upgrades.toggle(1, true);
+		upgrades.toggle(2, true);
+		ipc.getUpgrades.mockResolvedValue(list(check(2, 2), upgrade(2)));
+		await upgrades.load();
+		expect([...upgrades.selected]).toEqual([2]);
+	});
+
+	it('applies, reports what failed, and refreshes the library', async () => {
+		ipc.getUpgrades.mockResolvedValue(list(check(1, 1)));
+		ipc.applyUpgrades.mockResolvedValue({ applied: 1, failures: [{ title: 'B', error: 'gone' }] });
+		await upgrades.apply([upgrade(1), upgrade(2)]);
+		expect(ipc.applyUpgrades).toHaveBeenCalledWith([1, 2]);
+		expect(toasts.success).toHaveBeenCalledWith('Upgraded 1 song');
+		expect(toasts.error.mock.calls[0][1].description).toBe('B: gone');
+		expect(onLibraryChange).toHaveBeenCalledTimes(1);
+	});
+
+	it('does nothing else while it is busy, and recovers from an error', async () => {
+		ipc.getUpgrades.mockResolvedValue(list(check(1, 1)));
+		let fail = (_: Error) => {};
+		ipc.useFileForUpgrade.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+		const first = upgrades.useFile(upgrade(1), new File([], 'a'));
+		await upgrades.apply([upgrade(1)]);
+		expect(ipc.applyUpgrades).not.toHaveBeenCalled();
+		fail(new Error('wrong file'));
+		await first;
+		expect(upgrades.busy).toBe(false);
+	});
+});
+
+describe('what the user reads', () => {
+	it('warns only about what applies', () => {
+		expect(upgradeWarnings([upgrade(1)])).toEqual([]);
+		expect(upgradeWarnings([upgrade(1, { icloud: 'replaced' })])[0]).toContain('play count');
+		expect(upgradeWarnings([upgrade(1, { icloud: 'format' })])[0]).toContain('stays there');
+		expect(upgradeWarnings([upgrade(1, { icloud: 'unknown' })])).toHaveLength(1);
+		expect(upgradeWarnings([upgrade(1, { inMusicApp: true })])[0]).toContain('Music app');
+		// The format is one drawback, and it has its own warning.
+		expect(upgradeWarnings([upgrade(1, { canTag: false, drawbacks: ['WAV'] })])).toHaveLength(1);
+		expect(
+			upgradeWarnings([upgrade(1), upgrade(2, { certainty: 'tradeoff', drawbacks: ['shorter'] })])
+		).toEqual(['1 song: The new file is worse in some way. See its drawbacks in the list.']);
+	});
+
+	it('describes files and the check', () => {
+		const file = { path: '', format: 'MP3', lossless: false, kbps: 320, seconds: 185 };
+		expect(describeFile(file)).toBe('MP3, 320 kbps, 3:05');
+		expect(describeFile({ ...file, format: '', kbps: 0, seconds: 0 })).toBe('');
+		expect(describeCheck(check(1, 1, { state: 'waiting', total: 20, files: 34 }))).toContain(
+			'up to 34 files'
+		);
+	});
+});

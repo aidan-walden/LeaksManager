@@ -539,6 +539,38 @@ export interface ProducerWithAliases {
     "aliases": ProducerAlias[] | null;
 }
 
+/**
+ * ReplacedFiles is about the files that songs had before an upgrade.
+ */
+export interface ReplacedFiles {
+    /**
+     * whose upgrade can be undone
+     */
+    "songs": ReplacedSong[] | null;
+
+    /**
+     * that can be deleted
+     */
+    "files": number;
+    "bytes": number;
+
+    /**
+     * InMusicApp counts the files that stay, because the Music app may play them.
+     */
+    "inMusicApp": number;
+}
+
+export interface ReplacedSong {
+    "songId": number;
+    "title": string;
+    "artist": string;
+
+    /**
+     * Unix seconds
+     */
+    "replacedAt": number;
+}
+
 export interface Settings {
     "id": number;
     "clearTrackNumberOnUpload": boolean;
@@ -679,6 +711,213 @@ export interface UpdateSongInput {
     "producerIds"?: number[] | null;
     "trackNumber"?: number | null;
     "isSingle"?: boolean | null;
+}
+
+/**
+ * Upgrade is a file from a sheet that can be better than the one that a song has.
+ */
+export interface Upgrade {
+    "id": number;
+    "songId": number;
+    "title": string;
+    "artist": string;
+    "artworkPath": string | null;
+    "certainty": UpgradeCertainty;
+
+    /**
+     * why it is better
+     */
+    "reasons": string[] | null;
+
+    /**
+     * why it isn't
+     */
+    "drawbacks": string[] | null;
+
+    /**
+     * why the app isn't sure
+     */
+    "notes": string[] | null;
+    "yours": UpgradeFile;
+    "theirs": UpgradeFile;
+
+    /**
+     * Offset is how many seconds into the new file the user's one starts. It can be negative.
+     */
+    "offset": number;
+
+    /**
+     * how the sheet names the song
+     */
+    "sheetTitle": string;
+    "sheetName": string;
+    "url": string;
+    "host": string;
+
+    /**
+     * CanTag is false if the new format can't carry the song's details.
+     */
+    "canTag": boolean;
+    "icloud": UpgradeICloud;
+
+    /**
+     * The Music app keeps its copy of the old file.
+     */
+    "inMusicApp": boolean;
+}
+
+/**
+ * UpgradeCertainty says how sure the app is that a file is better.
+ */
+export enum UpgradeCertainty {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    /**
+     * UpgradeConfirmed means the same recording, better in some way and worse in none.
+     */
+    UpgradeConfirmed = "confirmed",
+    UpgradeUncertain = "uncertain",
+
+    /**
+     * UpgradeTradeOff is better in one way and worse in another.
+     */
+    UpgradeTradeOff = "tradeoff",
+
+    /**
+     * UpgradeUnchecked means that the app couldn't compare the files.
+     */
+    UpgradeUnchecked = "unchecked",
+
+    /**
+     * UpgradeInBrowser is for a file that the app can't download. Only the sheet says that it
+     * is better.
+     */
+    UpgradeInBrowser = "browser",
+};
+
+export interface UpgradeCheck {
+    "state": UpgradeCheckState;
+    "done": number;
+
+    /**
+     * songs
+     */
+    "total": number;
+
+    /**
+     * at most, that the check downloads
+     */
+    "files": number;
+
+    /**
+     * of the current song
+     */
+    "title": string;
+
+    /**
+     * Finished is true after a check that wasn't cancelled and didn't fail.
+     */
+    "finished": boolean;
+    "problems": string[] | null;
+
+    /**
+     * files that the next check tries again
+     */
+    "failed": number;
+
+    /**
+     * Changes counts the changes to the list of upgrades.
+     */
+    "changes": number;
+
+    /**
+     * Revision grows with each status, because events can overtake a call's answer.
+     */
+    "revision": number;
+}
+
+export enum UpgradeCheckState {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    UpgradeCheckIdle = "idle",
+
+    /**
+     * in the sheets
+     */
+    UpgradeCheckSearch = "searching",
+
+    /**
+     * for ContinueUpgradeCheck, because it would download a lot
+     */
+    UpgradeCheckWaiting = "waiting",
+
+    /**
+     * and comparing
+     */
+    UpgradeCheckDownload = "downloading",
+};
+
+export interface UpgradeFailure {
+    "title": string;
+    "error": string;
+}
+
+/**
+ * UpgradeFile describes one of the two files.
+ */
+export interface UpgradeFile {
+    /**
+     * stored, or null for a file that isn't here
+     */
+    "path": string | null;
+
+    /**
+     * such as "MP3", or "" if unknown
+     */
+    "format": string;
+    "lossless": boolean;
+    "kbps": number;
+    "seconds": number;
+}
+
+/**
+ * UpgradeICloud says what taking an upgrade means for the song's copy in iCloud.
+ */
+export enum UpgradeICloud {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    UpgradeNoICloud = "",
+    UpgradeReplacesICloud = "replaced",
+
+    /**
+     * UpgradeWrongFormat means that Apple doesn't take the new format, so its copy stays.
+     */
+    UpgradeWrongFormat = "format",
+
+    /**
+     * UpgradeUnknownTrack means that the app doesn't know which song in iCloud it is.
+     */
+    UpgradeUnknownTrack = "unknown",
+};
+
+export interface UpgradeList {
+    "upgrades": Upgrade[] | null;
+    "replaced": ReplacedFiles;
+    "check": UpgradeCheck;
+}
+
+export interface UpgradeResult {
+    "applied": number;
+    "failures": UpgradeFailure[] | null;
 }
 
 export interface UploadAndExtractResult {

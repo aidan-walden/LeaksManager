@@ -108,19 +108,25 @@ func (l *Library) writeSongTags(ctx context.Context, songID int64, clearAlbumTag
 	lock.Lock()
 	defer lock.Unlock()
 
-	values, err := songValuesOf(ctx, l.db, songID)
+	tags, fullPath, err := l.fileTags(ctx, songID)
 	if err != nil {
-		return err
-	}
-	tags, fullPath, err := l.songTags(ctx, values)
-	if err != nil {
-		return err
-	}
-	if err := keepCredits(ctx, l.db, values, &tags); err != nil {
 		return err
 	}
 	tags.ClearAlbumTags = clearAlbumTags
 	return metadata.Write(fullPath, tags)
+}
+
+// fileTags is SongTags as they are written to the song's file.
+func (l *Library) fileTags(ctx context.Context, songID int64) (metadata.Tags, string, error) {
+	values, err := songValuesOf(ctx, l.db, songID)
+	if err != nil {
+		return metadata.Tags{}, "", err
+	}
+	tags, fullPath, err := l.songTags(ctx, values)
+	if err != nil {
+		return tags, "", err
+	}
+	return tags, fullPath, keepCredits(ctx, l.db, values, &tags)
 }
 
 // WriteSongTags writes the song's tags to its file and returns any failure as an error.

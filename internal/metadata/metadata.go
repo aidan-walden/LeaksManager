@@ -102,13 +102,20 @@ func Read(fullPath string) (meta models.ExtractedMetadata, err error) {
 	return meta, nil
 }
 
+// CanWrite reports whether Write supports a file, going by its name.
+func CanWrite(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp3", ".m4a", ".mp4", ".m4b", ".m4p", ".flac", ".ogg", ".oga":
+		return true
+	}
+	return false
+}
+
 // Write merges tags into the file without re-encoding the audio. It replaces the file
 // atomically: on failure the original is unchanged and no temporary file is left behind.
 func Write(fullPath string, tags Tags) (err error) {
 	ext := filepath.Ext(fullPath)
-	switch strings.ToLower(ext) {
-	case ".mp3", ".m4a", ".mp4", ".m4b", ".m4p", ".flac", ".ogg", ".oga":
-	default:
+	if !CanWrite(fullPath) {
 		return fmt.Errorf("writing support for %s not yet implemented", ext)
 	}
 
@@ -409,4 +416,45 @@ func optional[T comparable](value T) *T {
 		return nil
 	}
 	return &value
+}
+
+// Properties describes how a file is encoded.
+type Properties struct {
+	Codec      string // such as "MP3", or "" if unknown
+	Lossless   bool
+	Kbps       int
+	Channels   int
+	SampleRate int // Hz
+	Seconds    float64
+}
+
+// ReadProperties reads how a file is encoded, without decoding it. The file must have the
+// extension that fits its content.
+func ReadProperties(fullPath string) (p Properties, err error) {
+	defer recoverTagLib(&err)
+	props, err := readProperties(fullPath)
+	if err != nil {
+		return p, err
+	}
+	p = Properties{Kbps: int(props.BitRate), Channels: int(props.Channels), SampleRate: int(props.SampleRate), Seconds: props.Length.Seconds()}
+	switch cmp.Or(props.InnerCodec, props.Format) {
+	case "mpeg":
+		p.Codec = "MP3"
+	case "aac":
+		p.Codec = "AAC"
+	case "alac":
+		p.Codec, p.Lossless = "ALAC", true
+	case "flac":
+		p.Codec, p.Lossless = "FLAC", true
+	case "wav", "pcm": // TagLib says pcm for AIFF too.
+		p.Codec, p.Lossless = "WAV", true
+		if strings.EqualFold(filepath.Ext(fullPath), ".aiff") {
+			p.Codec = "AIFF"
+		}
+	case "vorbis":
+		p.Codec = "Vorbis"
+	case "opus":
+		p.Codec = "Opus"
+	}
+	return p, nil
 }

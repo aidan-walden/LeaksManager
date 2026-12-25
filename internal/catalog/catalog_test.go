@@ -134,7 +134,8 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(func() { conn.Close() })
 
 	e := &env{t: t, ctx: ctx, dir: dir, web: &web{replies: map[string]reply{}}}
-	e.Catalog = New(conn, library.New(conn, dir), dir, func([]models.CatalogDownload) {})
+	e.Catalog = New(conn, library.New(conn, dir), dir, func([]models.CatalogDownload) {}, func(models.UpgradeCheck) {})
+	e.upgrades.pause = time.Millisecond
 	e.http = &http.Client{Transport: e.web}
 	t.Cleanup(e.Close)
 

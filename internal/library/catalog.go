@@ -36,7 +36,11 @@ type SourceMetadata struct {
 // CatalogOrigin identifies the catalog song that a download came from.
 type CatalogOrigin struct {
 	SpreadsheetID, SongKey, URL string
+	Claims
 }
+
+// Claims is what a sheet says about a file, in its own words.
+type Claims struct{ Quality, Availability, Length string }
 
 var (
 	// ErrAlbumGone means that the album chosen for a download no longer exists.
@@ -142,10 +146,7 @@ func (l *Library) ImportDownload(ctx context.Context, draft models.SongImportDra
 		if song, err = insertSong(ctx, tx, songInput(draft, artistIDs, producerIDs, artworkPath)); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx,
-			`INSERT INTO catalog_downloads (song_id, spreadsheet_id, song_key, url) VALUES (?, ?, ?, ?)`,
-			song.ID, origin.SpreadsheetID, origin.SongKey, origin.URL)
-		return err
+		return saveOrigin(ctx, tx, song.ID, &origin)
 	})
 	if err != nil {
 		return models.Song{}, "", err
@@ -215,6 +216,25 @@ func downloadArtistIDs(ctx context.Context, tx *sql.Tx, draft models.SongImportD
 		add(id)
 	}
 	return ids, nil
+}
+
+// saveOrigin notes which catalog song the song's file is from. nil forgets it.
+func saveOrigin(ctx context.Context, tx *sql.Tx, songID int64, origin *CatalogOrigin) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM catalog_downloads WHERE song_id = ?`, songID)
+	if err != nil || origin == nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO catalog_downloads (song_id, spreadsheet_id, song_key, url, quality, availability, length)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, songID, origin.SpreadsheetID, origin.SongKey, origin.URL, origin.Quality, origin.Availability, origin.Length)
+	return err
+}
+
+// originOf returns nil for a song that isn't from the catalog.
+func originOf(ctx context.Context, q db.Querier, songID int64) (*CatalogOrigin, error) {
+	return queryFirst(ctx, q, func(o *CatalogOrigin) []any {
+		return []any{&o.SpreadsheetID, &o.SongKey, &o.URL, &o.Quality, &o.Availability, &o.Length}
+	}, `SELECT spreadsheet_id, song_key, url, COALESCE(quality, ''), COALESCE(availability, ''), COALESCE(length, '')
+		FROM catalog_downloads WHERE song_id = ?`, songID)
 }
 
 // CatalogDownload links a catalog song to the library song it was downloaded as.

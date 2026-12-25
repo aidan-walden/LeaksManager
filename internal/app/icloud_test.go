@@ -42,11 +42,17 @@ type fakeApple struct {
 	omitted   map[string]bool  // left out of a full list by mistake
 	allOnly   bool             // answers with the whole library
 	onWrite   func()           // runs once, while a push is on its way
+
+	audio     map[uint32][]byte // what was uploaded, by CloudID
+	artwork   map[uint32][]byte
+	removals  []string              // IDs that the app deleted
+	uploadErr func(id uint32) error // after the track is there
+	noAudio   bool                  // Apple isn't done with the uploads
 }
 
 func newFakeApple(account string) *fakeApple {
 	return &fakeApple{account: account, revision: 1, changed: map[uint32]uint32{}, deleted: map[uint32]uint32{},
-		lookupErr: map[string]error{}, omitted: map[string]bool{}}
+		lookupErr: map[string]error{}, omitted: map[string]bool{}, audio: map[uint32][]byte{}, artwork: map[uint32][]byte{}}
 }
 
 func (a *fakeApple) add(track cloudlibrary.TrackItem) string {
@@ -60,7 +66,9 @@ func (a *fakeApple) insert(track cloudlibrary.TrackItem) string {
 	a.revision++
 	track.CloudID = a.nextID
 	track.UniversalID = fmt.Sprintf("i.%s%d", a.account, a.nextID)
-	track.DurationMS = 100
+	if track.DurationMS == 0 {
+		track.DurationMS = 100
+	}
 	a.tracks = append(a.tracks, track)
 	a.changed[track.CloudID] = a.revision
 	return track.UniversalID
@@ -133,7 +141,14 @@ func (a *fakeApple) Upload(_ context.Context, req cloudlibrary.UploadRequest) (*
 	m := req.Metadata
 	a.uploads = append(a.uploads, m)
 	id := a.insert(cloudlibrary.TrackItem{Title: m.Title, Artist: m.Artist, Album: m.Album, AlbumArtist: m.AlbumArtist,
-		Genre: m.Genre, Composer: m.Composer, Year: uint16(m.Year), TrackNumber: uint16(m.TrackNumber), TrackCount: uint16(m.TrackCount)})
+		Genre: m.Genre, Composer: m.Composer, Year: uint16(m.Year), TrackNumber: uint16(m.TrackNumber), TrackCount: uint16(m.TrackCount),
+		DiscNumber: uint16(m.DiscNumber), DiscCount: uint16(m.DiscCount), Compilation: m.Compilation, Comment: m.Comment, DurationMS: uint32(m.DurationMS)})
+	a.audio[a.nextID], a.artwork[a.nextID] = req.Audio, req.Artwork
+	if a.uploadErr != nil {
+		if err := a.uploadErr(a.nextID); err != nil {
+			return nil, err
+		}
+	}
 	return &cloudlibrary.UploadResult{CloudID: a.nextID, UniversalID: id}, nil
 }
 
@@ -160,6 +175,22 @@ func (a *fakeApple) EditTracks(_ context.Context, edits []cloudlibrary.TrackEdit
 			a.revision++
 			a.changed[t.CloudID] = a.revision
 		}
+	}
+	return a.revision, nil
+}
+
+func (a *fakeApple) DeleteTracks(_ context.Context, cloudIDs []uint32, _ cloudlibrary.DeleteMode) (uint32, error) {
+	for _, cloudID := range cloudIDs {
+		a.mu.Lock()
+		i := slices.IndexFunc(a.tracks, func(t cloudlibrary.TrackItem) bool { return t.CloudID == cloudID })
+		if i < 0 {
+			a.mu.Unlock()
+			return 0, errors.New("item: 404")
+		}
+		id := a.tracks[i].UniversalID
+		a.removals = append(a.removals, id)
+		a.mu.Unlock()
+		a.remove(id)
 	}
 	return a.revision, nil
 }
@@ -215,8 +246,19 @@ func (a *fakeApple) Lookup(_ context.Context, ids []string, report func(map[stri
 }
 
 func (a *fakeApple) Download(_ context.Context, id string, dst io.Writer) (string, error) {
-	a.set(func() { a.downloads = append(a.downloads, id) })
-	song, err := os.ReadFile("../metadata/testdata/clip.mp3")
+	cloudID := a.track(id).CloudID
+	a.mu.Lock()
+	a.downloads = append(a.downloads, id)
+	song, uploaded := a.audio[cloudID]
+	noAudio := a.noAudio
+	a.mu.Unlock()
+	var err error
+	switch {
+	case noAudio:
+		return "", icloud.ErrNoUpload
+	case !uploaded:
+		song, err = os.ReadFile("../metadata/testdata/clip.mp3")
+	}
 	if err == nil {
 		_, err = dst.Write(song)
 	}
@@ -246,8 +288,14 @@ func newSyncedApp(t *testing.T, apple *fakeApple) *syncedApp {
 	a.icloudSync.Report = func(status models.ICloudSyncStatus) { a.statuses <- status }
 	a.syncer.OpenCloud = func(ctx context.Context) (applemusic.CloudLibrary, error) {
 		apple := a.apple.Load()
-		return icloud.OpenLibrary(ctx, apple.account, apple)
+		library, err := icloud.OpenLibrary(ctx, apple.account, apple)
+		if err != nil {
+			return nil, err
+		}
+		library.ReadWith(apple)
+		return library, nil
 	}
+	a.syncer.ConfirmDelay = time.Millisecond
 	if err := a.lib.EnableICloudSync(t.Context(), apple.account, true); err != nil {
 		t.Fatal(err)
 	}

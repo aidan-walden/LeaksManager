@@ -13,7 +13,8 @@
 	import ArtistMappingDialog from '$lib/components/artist-mapping-dialog.svelte';
 	import AlbumMappingDialog from '$lib/components/catalog/album-mapping-dialog.svelte';
 	import ArtworkChoiceDialog from '$lib/components/artwork-choice-dialog.svelte';
-	import type { CatalogDownload, InitialData } from '$lib/ipc';
+	import { UpgradesController } from '$lib/features/upgrades/upgrades-controller.svelte';
+	import type { CatalogDownload, InitialData, UpgradeCheck } from '$lib/ipc';
 
 	let { tab, data }: { tab: string; data: InitialData } = $props();
 
@@ -25,6 +26,15 @@
 		ipcActions
 	});
 	const catalog = new CatalogController({ onLibraryChange: () => invalidateAll(), ipcActions });
+
+	const upgrades = new UpgradesController({ onLibraryChange: () => invalidateAll(), ipcActions });
+
+	onMount(() => {
+		void upgrades.load();
+		return Events.On('catalog-upgrades', ({ data }: { data: UpgradeCheck }) =>
+			upgrades.updateCheck(data)
+		);
+	});
 
 	onMount(() => {
 		void catalog.loadDownloads();
@@ -56,7 +66,7 @@
 {:else if tab === 'producers'}
 	<ProducersTab producers={data.producers} artists={data.artists} />
 {:else if tab === 'catalog'}
-	<CatalogTab {catalog} albums={data.albums} {defaultThumbnail} />
+	<CatalogTab {catalog} {upgrades} albums={data.albums} {defaultThumbnail} />
 {/if}
 
 <!-- Artist Mapping Dialog -->

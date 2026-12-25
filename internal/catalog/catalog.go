@@ -36,19 +36,28 @@ type Catalog struct {
 	writes sync.Mutex
 
 	downloads downloads
+	upgrades  upgrades
 }
 
 // New returns a catalog over an open, migrated database. onDownloads receives the
 // downloads that changed; it is called from other goroutines and may be nil.
-func New(conn *sql.DB, lib *library.Library, staticPath string, onDownloads func([]models.CatalogDownload)) *Catalog {
+// onUpgrades is the same for the check for better versions.
+func New(conn *sql.DB, lib *library.Library, staticPath string, onDownloads func([]models.CatalogDownload), onUpgrades func(models.UpgradeCheck)) *Catalog {
 	c := &Catalog{db: conn, lib: lib, staticPath: staticPath, http: newHTTPClient(), stallTimeout: stallTimeout}
 	c.downloads.init(onDownloads)
+	c.upgrades.report = onUpgrades
+	c.upgrades.status = models.UpgradeCheck{State: models.UpgradeCheckIdle, Problems: []string{}}
 	c.removePartialFiles() // from a crash
+	c.cleanUpgradeFiles(context.Background())
 	return c
 }
 
-// Close cancels all downloads and deletes their partial files.
-func (c *Catalog) Close() { c.stopDownloads() }
+// Close cancels all downloads and the check for better versions, and deletes their partial
+// files.
+func (c *Catalog) Close() {
+	c.stopUpgrades()
+	c.stopDownloads()
+}
 
 // parsedTabs keeps recently used tabs decoded, since every page of songs needs one.
 type parsedTabs struct {
@@ -175,7 +184,7 @@ func (c *Catalog) Refresh(ctx context.Context, sourceID int64, gid string) (mode
 	if err != nil {
 		return models.CatalogSourceResult{}, err
 	}
-	refreshErr := c.refresh(ctx, s, gid)
+	refreshErr := c.refresh(ctx, s, gid, true)
 	if err := ctx.Err(); err != nil {
 		return models.CatalogSourceResult{}, err
 	}
@@ -191,7 +200,8 @@ func (c *Catalog) Refresh(ctx context.Context, sourceID int64, gid string) (mode
 	return result, err
 }
 
-func (c *Catalog) refresh(ctx context.Context, s source, gid string) error {
+// refresh can leave out new artwork, which takes far longer than the songs.
+func (c *Catalog) refresh(ctx context.Context, s source, gid string, withArtwork bool) error {
 	book, err := c.fetchWorkbook(ctx, s.spreadsheetID)
 	if err != nil {
 		return err
@@ -211,7 +221,10 @@ func (c *Catalog) refresh(ctx context.Context, s source, gid string) error {
 		return &problemError{kind: models.CatalogOther,
 			message: "The sheet has no songs that the app can read anymore, so the last copy was kept."}
 	}
-	artwork := c.fetchAllArtwork(ctx, fetched.Albums)
+	var artwork map[string]image
+	if withArtwork {
+		artwork = c.fetchAllArtwork(ctx, fetched.Albums)
+	}
 	defer func() {
 		for _, image := range artwork {
 			os.Remove(image.partialPath) // fails harmlessly once it is moved

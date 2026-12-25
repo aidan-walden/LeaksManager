@@ -143,7 +143,7 @@ func (a *Account) SignOut() error {
 
 // OpenLibrary loads the signed-in user's iCloud Music Library.
 func (a *Account) OpenLibrary(ctx context.Context) (*Library, error) {
-	key, err := a.Key()
+	remote, err := a.OpenRemote()
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +151,12 @@ func (a *Account) OpenLibrary(ctx context.Context) (*Library, error) {
 	if err != nil {
 		return nil, err
 	}
-	return OpenLibrary(ctx, key, cloud)
+	library, err := OpenLibrary(ctx, remote.Account(), cloud)
+	if err != nil {
+		return nil, err
+	}
+	library.ReadWith(remote)
+	return library, nil
 }
 
 // OpenRemote returns the signed-in user's iCloud Music Library for reading. It belongs to

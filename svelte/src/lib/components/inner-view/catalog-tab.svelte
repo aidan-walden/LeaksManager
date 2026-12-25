@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import ArrowUpIcon from '@lucide/svelte/icons/circle-arrow-up';
 	import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import TableIcon from '@lucide/svelte/icons/table-2';
@@ -10,20 +11,29 @@
 	import DownloadsCard from '$lib/components/catalog/downloads-card.svelte';
 	import MainArtistDialog from '$lib/components/catalog/main-artist-dialog.svelte';
 	import SongList from '$lib/components/catalog/song-list.svelte';
+	import UpgradesView from '$lib/components/catalog/upgrades-view.svelte';
+	import Badge from '$lib/components/ui/badge/badge.svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import * as DropdownMenu from '$lib/components/ui/dropdown-menu/index.js';
 	import * as Select from '$lib/components/ui/select/index.js';
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
 	import type { CatalogController } from '$lib/features/catalog/catalog-controller.svelte';
 	import { formatAge } from '$lib/features/catalog/format';
+	import type { UpgradesController } from '$lib/features/upgrades/upgrades-controller.svelte';
 	import type { AlbumSummary } from '$lib/ipc';
 	import { cn } from '$lib/utils';
 
 	let {
 		catalog,
+		upgrades,
 		albums,
 		defaultThumbnail
-	}: { catalog: CatalogController; albums: AlbumSummary[]; defaultThumbnail: string } = $props();
+	}: {
+		catalog: CatalogController;
+		upgrades: UpgradesController;
+		albums: AlbumSummary[];
+		defaultThumbnail: string;
+	} = $props();
 
 	let dialog = $state<'add' | 'mainArtist' | null>(null);
 	let confirmingRemoval = $state(false);
@@ -60,6 +70,8 @@
 
 {#if catalog.sources === null}
 	{@render skeleton()}
+{:else if upgrades.isOpen}
+	<UpgradesView {upgrades} {defaultThumbnail} />
 {:else if !source || !tab}
 	{@render message(
 		'Browse new music from a Google Sheet',
@@ -106,6 +118,13 @@
 			<span class="text-xs text-muted-foreground">Updated {formatAge(tab.fetchedAt)}</span>
 		{/if}
 		<div class="ml-auto flex items-center gap-2">
+			<Button variant="outline" onclick={() => (upgrades.isOpen = true)}>
+				<ArrowUpIcon />
+				Upgrades
+				{#if upgrades.list && upgrades.list.upgrades.length > 0}
+					<Badge variant="secondary">{upgrades.list.upgrades.length.toLocaleString('en')}</Badge>
+				{/if}
+			</Button>
 			<Button variant="outline" onclick={() => (dialog = 'add')}>Add a sheet</Button>
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger>

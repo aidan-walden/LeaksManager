@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +25,8 @@ type fakeCloud struct {
 	uploads   []cloudlibrary.UploadRequest
 	edits     []cloudlibrary.TrackEdit
 	uploadErr error
+	deleted   []uint32
+	mode      cloudlibrary.DeleteMode
 }
 
 func (f *fakeCloud) ListTracks(context.Context) ([]cloudlibrary.TrackItem, uint32, error) {
@@ -41,6 +44,12 @@ func (f *fakeCloud) Upload(_ context.Context, req cloudlibrary.UploadRequest) (*
 func (f *fakeCloud) EditTracks(_ context.Context, edits []cloudlibrary.TrackEdit) (uint32, error) {
 	f.edits = append(f.edits, edits...)
 	return 2, nil
+}
+
+func (f *fakeCloud) DeleteTracks(_ context.Context, ids []uint32, mode cloudlibrary.DeleteMode) (uint32, error) {
+	f.deleted, f.mode = append(f.deleted, ids...), mode
+	f.tracks = slices.DeleteFunc(slices.Clone(f.tracks), func(t cloudlibrary.TrackItem) bool { return slices.Contains(ids, t.CloudID) })
+	return 3, nil
 }
 
 func newSong(file string) Song {

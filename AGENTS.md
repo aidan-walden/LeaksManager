@@ -54,6 +54,7 @@ JSON contract (`internal/models/models.go`): a nullable output is a pointer with
 - `internal/applemusic/` drives the Music app via `osascript`. Titles and paths are untrusted: pass them as `argv`, never inside the script.
 - `internal/icloud/` signs in to Apple and uploads to the iCloud Music Library through the unofficial `amcore-hiro-go` SDK. It works on every platform. Never log a sign-in's arguments. `signin.go` asks `grandslam` first whether the account has security keys, because the SDK's sign-in only knows codes.
 - `internal/icloudsync/` brings the songs that the user uploaded to iCloud down into the library. See "iCloud Sync".
+- `internal/audio/` decodes songs and compares them: the same recording, what is missing, how good. It has no CGO and needs no ffmpeg. See "Upgrades".
 - `internal/audiofile/` recognizes a downloaded file by its content. Use it for every file that didn't come from the user.
 - `internal/grandslam/` signs in to Apple's GrandSlam service and trades a confirmed security key for a token that the SDK takes as the password. It links to one unexported SDK function; `TestProvisionOptionsMatchTheSDK` guards it when the SDK is updated. `grandslamtest` is a fake Apple for tests: never test with a real account.
 - `internal/securitykey/` gets a signature from a FIDO2 key, over USB or through `webauthn.dll` on Windows.
@@ -106,6 +107,20 @@ The checkbox in Settings → Apple Music brings the user's uploads from iCloud d
 - All state is per account. The two directions never run at once: a push calls `Pause`, which interrupts the sync.
 - After a change to the merge, run `TestRandomSync` with more seeds; its comment says how.
 - Go reports the status with the `icloud-sync` event. The renderer compares revisions, and doesn't refresh while a dialog or menu is open.
+
+## Upgrades
+
+Finds better files in the sheets for songs of the library (`internal/catalog/upgrade*.go`), and swaps only the audio.
+
+- **Another version is another song.** `identify` splits a title into song and version. An uncertain match may be offered, but never as "Better" (`confirmed`).
+- **Only what was heard counts.** A bitrate can be fake, so `JudgeQuality` also looks at the treble. Better in one way and worse in another is a trade-off. A difference in a short passage is only a hint of a tag.
+- Results are in `song_upgrades`, with a fingerprint of the song's file and the sheet's claims. The same result isn't found out or offered twice.
+- `Library.ReplaceAudio` is the only way to swap a file: complete new file, then the database, then the old file goes to `replaced/`. `FinishUpgrades` repeats the last step after a crash. A song in the Music app keeps its old file in place.
+- The swap changes nothing in iCloud and doesn't reset `synced`. It adds a row to `icloud_replacements`, which the next push works off (`internal/applemusic/replace.go`): upload the new track, compare its audio, link it, then delete the old one by its stored ID. **Any doubt keeps the old track.** Save the state before each step that Apple sees, so that a crash never causes a second upload.
+- What the user edits on the old track after the upload is carried over to the new one before the song is linked, and again before the deletion (`CarryOver` in `internal/icloud/replace.go`).
+- A replacement upload has its own record instead of a row in `icloud_uploads`, because `linkLostUploads` links what it finds by name, and here the audio has to be confirmed first.
+- While a replacement is open, the down-sync leaves both tracks alone (`beingUploaded`).
+- The player loads files as blobs, because WebKitGTK can't play from Wails's own URL scheme.
 
 ## Database & Migrations
 

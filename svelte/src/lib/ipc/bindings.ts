@@ -12,7 +12,10 @@ type GoBindings = {
 // The Go service, except where the renderer's types differ from Go's.
 export type RawIpcBindings = Omit<
 	GoBindings,
-	'UploadAndExtractMetadata' | 'CreateSongsWithMetadata' | 'ResolveCatalogArtists'
+	| 'UploadAndExtractMetadata'
+	| 'CreateSongsWithMetadata'
+	| 'ResolveCatalogArtists'
+	| 'UseFileForUpgrade'
 > & {
 	UploadAndExtractMetadata(
 		files: File[],
@@ -22,6 +25,7 @@ export type RawIpcBindings = Omit<
 		input: CreateSongsInput
 	): ReturnType<GoBindings['CreateSongsWithMetadata']>;
 	ResolveCatalogArtists(mapping: ArtistMapping): Promise<void>;
+	UseFileForUpgrade(upgradeId: number, file: File): Promise<void>;
 };
 
 function toGoMapping(mapping: ArtistMapping): Record<string, number | null> {
@@ -44,6 +48,10 @@ const bindings: RawIpcBindings = {
 	},
 	ResolveCatalogArtists(mapping) {
 		return Service.ResolveCatalogArtists(toGoMapping(mapping));
+	},
+	async UseFileForUpgrade(upgradeId, file) {
+		const [staged] = await stageUploads([file]);
+		return Service.UseFileForUpgrade(upgradeId, staged);
 	}
 };
 

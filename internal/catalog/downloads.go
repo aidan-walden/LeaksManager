@@ -408,7 +408,7 @@ func (c *Catalog) importSong(item *download, staged *stagedDownload, artistMappi
 	staged.metadata.NewAlbum = c.newAlbum(item) // it may have waited for the user for long
 	// From here on a cancellation comes too late.
 	song, tagError, err := c.lib.ImportDownload(context.WithoutCancel(item.ctx), staged.draft, staged.metadata, artistMapping,
-		library.CatalogOrigin{SpreadsheetID: item.source.spreadsheetID, SongKey: item.SongKey, URL: staged.url})
+		library.CatalogOrigin{SpreadsheetID: item.source.spreadsheetID, SongKey: item.SongKey, URL: staged.url, Claims: item.song.claims()})
 	note := ""
 	switch {
 	case err != nil || tagError == "":

@@ -85,8 +85,13 @@ func (l *Library) EnableICloudSync(ctx context.Context, account string, enabled 
 }
 
 func (l *Library) MarkICloudSynced(ctx context.Context, account string) error {
-	_, err := l.db.ExecContext(ctx, `UPDATE icloud_accounts SET synced_at = ? WHERE account = ?`, now(), account)
-	return err
+	return db.InTx(ctx, l.db, func(tx *sql.Tx) error {
+		if err := seeReplacements(ctx, tx, account); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE icloud_accounts SET synced_at = ? WHERE account = ?`, now(), account)
+		return err
+	})
 }
 
 // SaveICloudChanges stores what Apple sent, together with its revision. What there is to do
@@ -297,6 +302,7 @@ func dropICloudTrack(ctx context.Context, tx *sql.Tx, account string, track gone
 	var removable bool
 	err = tx.QueryRowContext(ctx, `SELECT ?1 AND synced = 1 AND COALESCE(icloud_id, ?2) = ?2
 		AND NOT EXISTS (SELECT 1 FROM icloud_tracks WHERE song_id = songs.id AND track_id != ?2 AND presence != 'gone')
+		AND NOT EXISTS (SELECT 1 FROM icloud_replacements WHERE song_id = songs.id)
 		FROM songs WHERE id = ?3`, track.imported, track.id, track.songID).Scan(&removable)
 	if err != nil {
 		return nil, err
@@ -412,16 +418,17 @@ func (u lostUpload) looksLike(track models.ICloudTrack) bool {
 func linkLostUploads(ctx context.Context, tx *sql.Tx, account string, tracks []models.ICloudTrack) error {
 	type row struct {
 		lostUpload
-		seen, base, others string
+		seen, base, others, file string
 	}
-	uploads, err := queryAll(ctx, tx, func(r *row) []any { return []any{&r.songID, &r.durationMS, &r.seen, &r.base, &r.others} },
-		`SELECT song_id, duration_ms, seen, base, others FROM icloud_uploads WHERE account = ? ORDER BY id`, account)
+	uploads, err := queryAll(ctx, tx, func(r *row) []any { return []any{&r.songID, &r.durationMS, &r.seen, &r.base, &r.others, &r.file} },
+		`SELECT song_id, duration_ms, seen, base, others, file FROM icloud_uploads WHERE account = ? ORDER BY id`, account)
 	if err != nil || len(uploads) == 0 {
 		return err
 	}
 	taken, err := queryAll(ctx, tx, func(id *string) []any { return []any{id} },
 		`SELECT icloud_id FROM songs WHERE icloud_id IS NOT NULL UNION SELECT track_id FROM icloud_deleted
-		 UNION SELECT track_id FROM icloud_tracks WHERE song_id IS NOT NULL OR seen IS NOT NULL OR uploaded = 0`)
+		 UNION SELECT track_id FROM icloud_tracks WHERE song_id IS NOT NULL OR seen IS NOT NULL OR uploaded = 0
+		 UNION SELECT new_track_id FROM icloud_replacements WHERE new_track_id IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -454,12 +461,18 @@ func linkLostUploads(ctx context.Context, tx *sql.Tx, account string, tracks []m
 			if err := saveICloudID(ctx, tx, account, track.ID, upload.songID); err != nil {
 				return err
 			}
+			if err := wantLatestAudio(ctx, tx, upload.songID, r.file, track.DurationMS); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := saveICloudTrack(ctx, tx, account, track); err != nil {
 			return err
 		}
 		if err := linkICloudTrack(ctx, tx, account, track.ID, upload.songID, upload.seen, upload.base); err != nil {
+			return err
+		}
+		if err := wantLatestAudio(ctx, tx, upload.songID, r.file, track.DurationMS); err != nil {
 			return err
 		}
 	}
@@ -498,6 +511,10 @@ func songsByCredit(ctx context.Context, tx *sql.Tx, account string) (map[string]
 		 SELECT id, name, COALESCE((SELECT group_concat(a.name, ', ' ORDER BY sa."order", a.id)
 			FROM song_artists sa JOIN artists a ON a.id = sa.artist_id WHERE sa.song_id = candidates.id), ''), ms, unlisted
 		 FROM candidates
+		 UNION
+		 SELECT c.id, c.name, COALESCE((SELECT group_concat(a.name, ', ' ORDER BY sa."order", a.id)
+			FROM song_artists sa JOIN artists a ON a.id = sa.artist_id WHERE sa.song_id = c.id), ''), r.duration * 1000, unlisted
+		 FROM candidates c JOIN replaced_files r ON r.song_id = c.id WHERE r.duration > 0
 		 UNION
 		 SELECT id, t.seen ->> 'title', t.seen ->> 'artist', ms, unlisted
 		 FROM candidates JOIN icloud_tracks t ON t.song_id = candidates.id WHERE t.seen ->> 'title' IS NOT NULL
@@ -568,7 +585,7 @@ func linkICloudTrack(ctx context.Context, tx *sql.Tx, account, trackID string, s
 }
 
 // icloudWork lists the account's tracks for which the condition holds. It leaves out the
-// songs that the user deleted here.
+// songs that the user deleted here, and new versions that an upload isn't done with.
 func icloudWork(ctx context.Context, q db.Querier, account, condition string, args ...any) ([]models.ICloudTrack, error) {
 	type row struct {
 		models.ICloudTrack
@@ -576,7 +593,7 @@ func icloudWork(ctx context.Context, q db.Querier, account, condition string, ar
 	}
 	rows, err := queryAll(ctx, q, func(r *row) []any { return []any{&r.ID, &r.CloudID, &r.tags, &r.DurationMS} },
 		`SELECT track_id, cloud_id, tags, duration_ms FROM icloud_tracks WHERE account = ?
-			AND track_id NOT IN (SELECT track_id FROM icloud_deleted) AND `+condition+` ORDER BY rowid`,
+			AND track_id NOT IN (SELECT track_id FROM icloud_deleted) AND NOT `+beingUploaded+` AND `+condition+` ORDER BY rowid`,
 		append([]any{account}, args...)...)
 	if err != nil {
 		return nil, err

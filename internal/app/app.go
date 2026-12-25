@@ -34,6 +34,9 @@ func Run(build fs.FS) error {
 	}
 
 	lib := library.New(conn, paths.StaticPath)
+	if err := lib.FinishUpgrades(context.Background()); err != nil {
+		log.Printf("finish upgrades: %v", err)
+	}
 	service := newService(lib, paths.StaticPath)
 	service.catalog = newCatalog(conn, lib, paths.StaticPath)
 	service.icloudSync.Report = func(status models.ICloudSyncStatus) {

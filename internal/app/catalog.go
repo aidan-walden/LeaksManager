@@ -14,9 +14,14 @@ import (
 // catalogDownloadsEvent carries the downloads that changed, as a list of CatalogDownload.
 const catalogDownloadsEvent = "catalog-downloads"
 
+// catalogUpgradesEvent carries each new UpgradeCheck.
+const catalogUpgradesEvent = "catalog-upgrades"
+
 func newCatalog(conn *sql.DB, lib *library.Library, staticPath string) *catalog.Catalog {
 	return catalog.New(conn, lib, staticPath, func(changed []models.CatalogDownload) {
 		application.Get().Event.Emit(catalogDownloadsEvent, changed)
+	}, func(check models.UpgradeCheck) {
+		application.Get().Event.Emit(catalogUpgradesEvent, check)
 	})
 }
 
@@ -80,4 +85,44 @@ func (s *Service) CancelCatalogDownloads(ids []int64) {
 
 func (s *Service) ClearFinishedCatalogDownloads() {
 	s.catalog.ClearFinished()
+}
+
+// GetUpgrades lists the better versions that the last checks found, and says what the
+// current one does.
+func (s *Service) GetUpgrades(ctx context.Context) (models.UpgradeList, error) {
+	return s.catalog.Upgrades(ctx)
+}
+
+func (s *Service) StartUpgradeCheck() error { return s.catalog.CheckUpgrades() }
+
+// ContinueUpgradeCheck agrees to the downloads that a check waits for.
+func (s *Service) ContinueUpgradeCheck() { s.catalog.ContinueUpgradeCheck() }
+
+func (s *Service) CancelUpgradeCheck() { s.catalog.CancelUpgradeCheck() }
+
+// ApplyUpgrades replaces the audio of the songs. Nothing else about them changes.
+func (s *Service) ApplyUpgrades(ctx context.Context, ids []int64) (models.UpgradeResult, error) {
+	return s.catalog.TakeUpgrades(ctx, ids)
+}
+
+func (s *Service) DismissUpgrades(ctx context.Context, ids []int64) error {
+	return s.catalog.DismissUpgrades(ctx, ids)
+}
+
+// UseFileForUpgrade takes a file that the user downloaded in the browser for an upgrade.
+func (s *Service) UseFileForUpgrade(ctx context.Context, id int64, file StagedUpload) error {
+	data, err := s.staged.take(file.UploadID)
+	if err != nil {
+		return err
+	}
+	return s.catalog.UseDownloadedFile(ctx, id, data)
+}
+
+func (s *Service) UndoUpgrade(ctx context.Context, songID int64) error {
+	return s.catalog.UndoUpgrade(ctx, songID)
+}
+
+// DeleteReplacedFiles deletes the files from before the upgrades.
+func (s *Service) DeleteReplacedFiles(ctx context.Context) error {
+	return s.catalog.DeleteReplacedFiles(ctx)
 }

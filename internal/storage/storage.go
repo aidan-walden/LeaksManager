@@ -220,3 +220,40 @@ func CleanupFiles(staticPath string, relPaths []string) int {
 	}
 	return deleted
 }
+
+// replacedDir keeps the files that upgrades replaced.
+const replacedDir = "replaced"
+
+// replacedPath returns where MoveToReplaced puts a file. Names have a random part, and id
+// tells apart those of old rows.
+func replacedPath(staticPath, relPath string, id int64) string {
+	return filepath.Join(staticPath, replacedDir, fmt.Sprintf("%d-%s", id, path.Base(relPath)))
+}
+
+// MoveToReplaced takes the file of a song that got a better one out of uploads/, but keeps it.
+func MoveToReplaced(staticPath, relPath string, id int64) error {
+	fullPath, err := UploadsFilePath(staticPath, relPath)
+	if err != nil {
+		return err
+	}
+	target := replacedPath(staticPath, relPath, id)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(fullPath, target)
+}
+
+// FindReplaced returns the full path of a replaced file: where MoveToReplaced put it, or
+// where the song had it if that was interrupted. It returns "" if the file is gone.
+func FindReplaced(staticPath, relPath string, id int64) string {
+	original, err := UploadsFilePath(staticPath, relPath)
+	if err != nil {
+		return ""
+	}
+	for _, candidate := range []string{replacedPath(staticPath, relPath, id), original} {
+		if info, err := os.Lstat(candidate); err == nil && info.Mode().IsRegular() {
+			return candidate
+		}
+	}
+	return ""
+}

@@ -35,6 +35,9 @@ export type ProducerWithAliases = Result<Models.ProducerWithAliases>;
 export type Settings = Result<Models.Settings>;
 export type SongImportDraft = Result<Models.SongImportDraft>;
 export type SongReadable = Result<Models.SongReadable>;
+export type Upgrade = Result<Models.Upgrade>;
+export type UpgradeCheck = Result<Models.UpgradeCheck>;
+export type UpgradeList = Result<Models.UpgradeList>;
 
 // 'CREATE_NEW' stands for a new artist with the parsed name. Go uses null for that.
 export type ArtistMapping = Record<string, number | 'CREATE_NEW'>;

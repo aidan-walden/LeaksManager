@@ -290,7 +290,7 @@ func TestASongWithoutABaseline(t *testing.T) {
 	push, err := f.PrepareICloudPush(f.ctx, testAccount, song)
 	noErr(t, err)
 	equal(t, "before the sync", push, models.ICloudPush{ID: "i.1", Values: f.here(song), Base: *allFields.edit(f.here(song)),
-		ChangeCount: f.readable(song).ChangeCount})
+		ChangeCount: f.readable(song).ChangeCount, File: f.readable(song).Filepath})
 
 	track := remoteTrack(1, nil)
 	f.saveFull(track)

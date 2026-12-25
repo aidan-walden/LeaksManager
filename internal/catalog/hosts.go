@@ -110,6 +110,8 @@ func resolveImgurGG(ctx context.Context, c *Catalog, id string) (string, error) 
 	return answer.URL, nil
 }
 
+var errLimited = errors.New("the host is limiting downloads right now; try again in a few minutes")
+
 func checkStatus(res *http.Response) error {
 	switch {
 	case res.StatusCode == http.StatusOK:
@@ -119,7 +121,7 @@ func checkStatus(res *http.Response) error {
 	case res.StatusCode == http.StatusUnauthorized, res.StatusCode == http.StatusForbidden:
 		return errNeedsBrowser
 	case res.StatusCode == http.StatusTooManyRequests:
-		return errors.New("the host is limiting downloads right now; try again in a few minutes")
+		return errLimited
 	}
 	return fmt.Errorf("the host answered with status %d", res.StatusCode)
 }

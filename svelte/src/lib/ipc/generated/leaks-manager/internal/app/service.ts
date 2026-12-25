@@ -23,6 +23,13 @@ export function AddCatalogSource(sheetURL: string, mainArtist: string): $Cancell
     return $Call.ByID(3058014187, sheetURL, mainArtist);
 }
 
+/**
+ * ApplyUpgrades replaces the audio of the songs. Nothing else about them changes.
+ */
+export function ApplyUpgrades(ids: number[] | null): $CancellablePromise<models$0.UpgradeResult> {
+    return $Call.ByID(2464667065, ids);
+}
+
 export function CancelAppleSignIn(loginID: string): $CancellablePromise<void> {
     return $Call.ByID(1371119552, loginID);
 }
@@ -32,6 +39,10 @@ export function CancelAppleSignIn(loginID: string): $CancellablePromise<void> {
  */
 export function CancelCatalogDownloads(ids: number[] | null): $CancellablePromise<void> {
     return $Call.ByID(1098779066, ids);
+}
+
+export function CancelUpgradeCheck(): $CancellablePromise<void> {
+    return $Call.ByID(280876218);
 }
 
 /**
@@ -51,6 +62,13 @@ export function CleanupFiles(relPaths: string[] | null): $CancellablePromise<num
 
 export function ClearFinishedCatalogDownloads(): $CancellablePromise<void> {
     return $Call.ByID(1124996831);
+}
+
+/**
+ * ContinueUpgradeCheck agrees to the downloads that a check waits for.
+ */
+export function ContinueUpgradeCheck(): $CancellablePromise<void> {
+    return $Call.ByID(2101398965);
 }
 
 export function CreateAlbum(input: models$0.CreateAlbumInput): $CancellablePromise<models$0.Album> {
@@ -80,8 +98,19 @@ export function DeleteProducer(producerID: number): $CancellablePromise<void> {
     return $Call.ByID(2341023805, producerID);
 }
 
+/**
+ * DeleteReplacedFiles deletes the files from before the upgrades.
+ */
+export function DeleteReplacedFiles(): $CancellablePromise<void> {
+    return $Call.ByID(4260126194);
+}
+
 export function DeleteSong(songID: number): $CancellablePromise<void> {
     return $Call.ByID(4277210810, songID);
+}
+
+export function DismissUpgrades(ids: number[] | null): $CancellablePromise<void> {
+    return $Call.ByID(150977801, ids);
 }
 
 /**
@@ -124,6 +153,14 @@ export function GetSongsCount(): $CancellablePromise<number> {
 
 export function GetSongsReadable(limit: number, offset: number): $CancellablePromise<models$0.SongReadable[] | null> {
     return $Call.ByID(3789225294, limit, offset);
+}
+
+/**
+ * GetUpgrades lists the better versions that the last checks found, and says what the
+ * current one does.
+ */
+export function GetUpgrades(): $CancellablePromise<models$0.UpgradeList> {
+    return $Call.ByID(4098742977);
 }
 
 /**
@@ -185,12 +222,20 @@ export function StartCatalogDownloads(input: models$0.CatalogDownloadInput): $Ca
     return $Call.ByID(2869563092, input);
 }
 
+export function StartUpgradeCheck(): $CancellablePromise<void> {
+    return $Call.ByID(1934046672);
+}
+
 export function SubmitAppleCode(loginID: string, code: string): $CancellablePromise<void> {
     return $Call.ByID(1993683205, loginID, code);
 }
 
 export function SyncSongsToAppleMusic(): $CancellablePromise<models$0.SyncResult> {
     return $Call.ByID(2393799873);
+}
+
+export function UndoUpgrade(songID: number): $CancellablePromise<void> {
+    return $Call.ByID(3587744374, songID);
 }
 
 export function UpdateAlbum(input: models$0.UpdateAlbumInput): $CancellablePromise<void> {
@@ -235,6 +280,13 @@ export function UploadSongAgain(songID: number): $CancellablePromise<void> {
  */
 export function UseAppleSecurityKey(loginID: string, pin: string): $CancellablePromise<models$0.AppleKeyResult> {
     return $Call.ByID(1866602654, loginID, pin);
+}
+
+/**
+ * UseFileForUpgrade takes a file that the user downloaded in the browser for an upgrade.
+ */
+export function UseFileForUpgrade(id: number, file: $models.StagedUpload): $CancellablePromise<void> {
+    return $Call.ByID(3739684092, id, file);
 }
 
 export function WriteAlbumMetadata(albumID: number): $CancellablePromise<models$0.BatchResult> {

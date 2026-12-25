@@ -20,8 +20,16 @@ func toPush(method models.AppleMusicMethod) string {
 	if method != models.UnofficialSDK {
 		return ` FROM songs WHERE synced = 0`
 	}
-	return ` FROM songs WHERE synced = 0 AND NOT (` + deletedInAppleMusic + `)`
+	return ` FROM songs WHERE synced = 0 AND NOT (` + deletedInAppleMusic + `) OR ` + toReplace
 }
+
+// toReplace holds for a song whose track in iCloud has to get other audio, unless Apple
+// doesn't take the format. What has begun is finished in any case.
+const toReplace = `EXISTS (SELECT 1 FROM icloud_replacements r
+	WHERE r.song_id = songs.id AND r.away = 0 AND (r.state IN ('uploading', 'uploaded', 'linked')
+		OR r.state = 'wanted' AND NOT (` + deletedInAppleMusic + `) AND NOT (` + notUploadable + `)))`
+
+const notUploadable = `filepath LIKE '%.ogg' OR filepath LIKE '%.oga' OR filepath LIKE '%.opus' OR filepath LIKE '%.wav' OR filepath LIKE '%.aif%'`
 
 // UnsyncedSongIDs lists the songs to push. Edits come before uploads, which can take so long
 // that what is known about the other tracks gets old.
@@ -30,7 +38,7 @@ func (l *Library) UnsyncedSongIDs(ctx context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	return queryAll(ctx, l.db, idDest, `SELECT id`+toPush(settings.AppleMusicMethod)+` ORDER BY icloud_id IS NULL, id`)
+	return queryAll(ctx, l.db, idDest, `SELECT id`+toPush(settings.AppleMusicMethod)+` ORDER BY icloud_id IS NULL, `+toReplace+`, id`)
 }
 
 // MarkSongSynced saves the song's ID in the Music app. The song stays unsynced if it changed
@@ -78,7 +86,7 @@ func (l *Library) PrepareICloudPush(ctx context.Context, account string, songID 
 		if err != nil {
 			return err
 		}
-		push = models.ICloudPush{ID: song.iCloudID, Values: song.ICloudTags, ChangeCount: song.changeCount}
+		push = models.ICloudPush{ID: song.iCloudID, Values: song.ICloudTags, ChangeCount: song.changeCount, Synced: song.synced, File: song.song.Filepath}
 		push.Base = *allFields.edit(song.own)
 		// The song's own ID can be from another account.
 		link, err := findICloudLink(ctx, tx, account, songID)
@@ -160,41 +168,53 @@ func (l *Library) StartICloudUpload(ctx context.Context, account string, songID 
 		snapshots[i] = string(b)
 	}
 	// An earlier attempt with the same values stays: its track would now count as another song.
-	_, err = l.db.ExecContext(ctx, `INSERT INTO icloud_uploads (account, song_id, duration_ms, seen, base, others)
-		SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM icloud_uploads WHERE account = ?1 AND song_id = ?2 AND seen = ?4)`,
-		account, songID, int64(upload.durationMS), snapshots[0], snapshots[1], snapshots[2])
+	_, err = l.db.ExecContext(ctx, `INSERT INTO icloud_uploads (account, song_id, duration_ms, seen, base, others, file)
+		SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (SELECT 1 FROM icloud_uploads WHERE account = ?1 AND song_id = ?2 AND seen = ?4 AND file = ?7)`,
+		account, songID, int64(upload.durationMS), snapshots[0], snapshots[1], snapshots[2], push.File)
 	return err
 }
 
 // MarkSongUploaded stores a push that Apple accepted. track is what Apple has now. The values
 // that were sent become the ones that both sides agree on, not what the song says by now.
 func (l *Library) MarkSongUploaded(ctx context.Context, account string, songID int64, track models.ICloudTrack, push models.ICloudPush) error {
-	return db.InTx(ctx, l.db, func(tx *sql.Tx) error {
-		var exists, known bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM songs WHERE id = ?), EXISTS (SELECT 1 FROM icloud_accounts WHERE account = ?)`,
-			songID, account).Scan(&exists, &known)
-		if err != nil {
+	return db.InTx(ctx, l.db, func(tx *sql.Tx) error { return l.markUploaded(ctx, tx, account, songID, track, push) })
+}
+
+func (l *Library) markUploaded(ctx context.Context, tx *sql.Tx, account string, songID int64, track models.ICloudTrack, push models.ICloudPush) error {
+	var exists, known, isNew bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM songs WHERE id = ?1), EXISTS (SELECT 1 FROM icloud_accounts WHERE account = ?2),
+		NOT EXISTS (SELECT 1 FROM songs WHERE id = ?1 AND icloud_id = ?3 UNION SELECT 1 FROM icloud_tracks WHERE song_id = ?1 AND track_id = ?3)`,
+		songID, account, track.ID).Scan(&exists, &known, &isNew)
+	if err != nil {
+		return err
+	}
+	switch {
+	case track.ID == "": // The upload couldn't be read back. linkLostUploads finds it.
+		_, err = tx.ExecContext(ctx, `UPDATE songs SET icloud_id = NULL WHERE id = ?`, songID)
+	case !exists: // The user deleted it in the meantime, so it must not come back.
+		_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO icloud_deleted (track_id) VALUES (?)`, track.ID)
+		return err
+	case !known:
+		err = saveICloudID(ctx, tx, account, track.ID, songID)
+	default:
+		err = l.linkPushedTrack(ctx, tx, account, songID, track, push)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE songs SET updated_at = ? WHERE id = ?`, now(), songID); err != nil {
+		return err
+	}
+	// The song has another track now, so nothing is left to replace even if the old one shows up.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM icloud_replacements WHERE song_id = ? AND state = 'elsewhere'`, songID); err != nil {
+		return err
+	}
+	if isNew && track.ID != "" {
+		if err := wantLatestAudio(ctx, tx, songID, push.File, track.DurationMS); err != nil {
 			return err
 		}
-		switch {
-		case track.ID == "": // The upload couldn't be read back. linkLostUploads finds it.
-			_, err = tx.ExecContext(ctx, `UPDATE songs SET icloud_id = NULL WHERE id = ?`, songID)
-		case !exists: // The user deleted it in the meantime, so it must not come back.
-			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO icloud_deleted (track_id) VALUES (?)`, track.ID)
-			return err
-		case !known:
-			err = saveICloudID(ctx, tx, account, track.ID, songID)
-		default:
-			err = l.linkPushedTrack(ctx, tx, account, songID, track, push)
-		}
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE songs SET updated_at = ? WHERE id = ?`, now(), songID); err != nil {
-			return err
-		}
-		return markPushed(ctx, tx, songID, push.ChangeCount)
-	})
+	}
+	return markPushed(ctx, tx, songID, push.ChangeCount)
 }
 
 func (l *Library) linkPushedTrack(ctx context.Context, tx *sql.Tx, account string, songID int64, track models.ICloudTrack, push models.ICloudPush) error {
@@ -235,6 +255,9 @@ func (l *Library) UploadSongAgain(ctx context.Context, songID int64) error {
 			return nil // It isn't deleted any more.
 		}
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM icloud_replacements WHERE song_id = ? AND state IN ('wanted', 'elsewhere')`, songID); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM icloud_tracks WHERE song_id = ? AND presence = 'gone'`, songID)

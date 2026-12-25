@@ -92,6 +92,40 @@ type ICloudPush struct {
 	Values      ICloudTags
 	Base        ICloudEdit
 	ChangeCount int64
+	Synced      bool   // Apple Music has all of the values.
+	File        string // the stored path of the audio
+}
+
+// ICloudReplacementState says how far the replacement of a track is. The migration that
+// creates icloud_replacements explains the states.
+type ICloudReplacementState string
+
+const (
+	ReplacementWanted    ICloudReplacementState = "wanted"
+	ReplacementUploading ICloudReplacementState = "uploading"
+	ReplacementUploaded  ICloudReplacementState = "uploaded"
+	ReplacementLinked    ICloudReplacementState = "linked"
+)
+
+// ICloudReplacement is a track whose audio was replaced in the app, but not in iCloud yet.
+type ICloudReplacement struct {
+	OldID         string
+	SongID        *int64 // nil if the song was deleted here
+	HadFile       string // stored path of what the old track has
+	State         ICloudReplacementState
+	OldDurationMS int
+
+	// The upload:
+	Title      string
+	DurationMS int
+	OldTags    ICloudTags // what the old track said then
+	SentFile   string
+	SentHash   string   // of the whole file, with its tags
+	Before     []uint32 // CloudIDs of tracks with that title that aren't the new one
+	NewCloudID uint32   // or 0
+	NewTrackID string
+	Push       ICloudPush
+	AdoptedAt  int64 // 0 if the upload reported that it is complete
 }
 
 // ICloudSyncState says what the sync from the iCloud Music Library is doing.

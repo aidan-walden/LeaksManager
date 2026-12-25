@@ -17,6 +17,7 @@ Desktop app for managing music leaks and supporting metadata.
 - Optional Apple Music sync: through the Music app on macOS, or by uploading to your iCloud Music Library on any platform (unofficial, needs a subscription)
 - Optional sync from your iCloud Music Library: downloads the songs that you uploaded yourself, and follows later edits and deletions
 - Catalog: browse the songs that a Google Sheets tracker lists, and download them into your library with the metadata from the sheet
+- Upgrades: finds better files in your sheets for songs you already have, compares how they sound, and replaces only the audio
 
 ## Requirements
 
@@ -65,6 +66,8 @@ Songs are saved in `uploads/songs/` and artwork in `uploads/artwork/`. The app c
 
 When a song that came from your iCloud Music Library is deleted in Apple Music, it leaves the library here too, but its file is kept in `removed/`. Nothing in the app needs that folder. A song that you added here yourself, or that has edits you haven't synced, stays. It isn't uploaded again unless you choose "Upload to Apple Music Again" in its menu.
 
+An upgrade keeps the song's earlier file in `replaced/`, so that you can undo it. Catalog → Upgrades shows how much space these files take up and can delete them. If the song is in your iCloud Music Library, the next sync uploads the new audio there and then deletes the old track.
+
 ## Metadata Workflow
 
 An import calls the backend twice, both times in `internal/library/workflows.go`:
@@ -83,6 +86,7 @@ Tags can be written to MP3, M4A, FLAC, and OGG files.
 ├── internal/
 │   ├── app/                   # window, methods the renderer calls, file routes
 │   ├── applemusic/            # Apple Music sync
+│   ├── audio/                 # decodes and compares songs, for upgrades
 │   ├── audiofile/             # recognizes downloaded audio files
 │   ├── catalog/               # songs from Google Sheets trackers
 │   ├── db/                    # SQLite connection and migrations
