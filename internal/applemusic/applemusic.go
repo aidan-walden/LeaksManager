@@ -62,15 +62,18 @@ func (s *Syncer) Sync(ctx context.Context) (models.SyncResult, error) {
 }
 
 func (s *Syncer) sync(ctx context.Context, result *models.SyncResult) error {
-	if cmp.Or(s.GOOS, runtime.GOOS) != "darwin" {
-		return errors.New("Apple Music sync is only available on macOS")
-	}
 	settings, err := s.Library.GetSettings(ctx)
 	if err != nil {
 		return err
 	}
 	if !settings.ImportToAppleMusic {
 		return nil
+	}
+	if settings.AppleMusicMethod == models.UnofficialSDK {
+		return errors.New("syncing with the unofficial SDK is not available yet")
+	}
+	if cmp.Or(s.GOOS, runtime.GOOS) != "darwin" {
+		return errors.New("AppleScript sync is only available on macOS")
 	}
 	if err := s.ensureMusicRunning(ctx); err != nil {
 		return err

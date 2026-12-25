@@ -3,6 +3,7 @@
 	import * as Dialog from '$lib/components/ui/dialog/index.js';
 	import { Label } from '$lib/components/ui/label/index.js';
 	import { Checkbox } from '$lib/components/ui/checkbox/index.js';
+	import * as Select from '$lib/components/ui/select/index.js';
 	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
 	import { getAppServicesContext } from '$lib/contexts/app-services';
 	import { toast } from 'svelte-sonner';
@@ -21,10 +22,16 @@
 		isMac: boolean;
 	} = $props();
 
+	const appleMusicMethods: Record<Settings['appleMusicMethod'], string> = {
+		sdk: 'Unofficial SDK',
+		applescript: 'AppleScript'
+	};
+
 	let isSubmitting = $state(false);
 	let clearTrackNumber = $state(settings.clearTrackNumberOnUpload);
 	let autoMakeSingles = $state(settings.automaticallyMakeSingles);
 	let importToAppleMusic = $state(settings.importToAppleMusic);
+	let appleMusicMethod = $state(settings.appleMusicMethod);
 	const { ipcActions } = getAppServicesContext();
 
 	// sync state when settings prop changes
@@ -32,6 +39,7 @@
 		clearTrackNumber = settings.clearTrackNumberOnUpload;
 		autoMakeSingles = settings.automaticallyMakeSingles;
 		importToAppleMusic = settings.importToAppleMusic;
+		appleMusicMethod = settings.appleMusicMethod;
 	});
 
 	async function handleSave() {
@@ -41,7 +49,8 @@
 				ipcActions.updateSettings({
 					clearTrackNumberOnUpload: clearTrackNumber,
 					automaticallyMakeSingles: autoMakeSingles,
-					importToAppleMusic: importToAppleMusic
+					importToAppleMusic: importToAppleMusic,
+					appleMusicMethod
 				})
 			);
 			if (!updatedSettings) {
@@ -82,35 +91,42 @@
 					Automatically make songs with no album into singles
 				</Label>
 			</div>
-			<Tooltip.Provider>
-				<Tooltip.Root>
-					<Tooltip.Trigger>
-						{#snippet child({ props })}
-							<div class="flex items-start gap-4" {...props}>
-								<Checkbox
-									id="import-to-apple-music"
-									checked={importToAppleMusic}
-									disabled={!isMac}
-									onCheckedChange={(checked) => (importToAppleMusic = checked === true)}
-								/>
-								<div class="space-y-1">
+			<div class="flex items-center gap-2">
+				<Tooltip.Provider>
+					<Tooltip.Root disabled={appleMusicMethod !== 'applescript'}>
+						<Tooltip.Trigger>
+							{#snippet child({ props })}
+								<div class="flex items-center gap-4" {...props}>
+									<Checkbox
+										id="import-to-apple-music"
+										checked={importToAppleMusic}
+										onCheckedChange={(checked) => (importToAppleMusic = checked === true)}
+									/>
 									<Label for="import-to-apple-music" class="text-left">
-										Import songs to Apple Music via AppleScript
+										Import songs to Apple Music via
 									</Label>
-									{#if !isMac}
-										<p class="text-sm text-muted-foreground">
-											This setting is only available on macOS.
-										</p>
-									{/if}
 								</div>
-							</div>
-						{/snippet}
-					</Tooltip.Trigger>
-					<Tooltip.Content side="top">
-						Requires executing commands automatically in the terminal
-					</Tooltip.Content>
-				</Tooltip.Root>
-			</Tooltip.Provider>
+							{/snippet}
+						</Tooltip.Trigger>
+						<Tooltip.Content side="top">
+							Requires executing commands automatically in the terminal
+						</Tooltip.Content>
+					</Tooltip.Root>
+				</Tooltip.Provider>
+				<Select.Root type="single" bind:value={appleMusicMethod}>
+					<Select.Trigger size="sm" aria-label="Apple Music import method">
+						{appleMusicMethods[appleMusicMethod]}
+					</Select.Trigger>
+					<Select.Content>
+						<Select.Item value="sdk" label={appleMusicMethods.sdk} />
+						<Select.Item
+							value="applescript"
+							label={appleMusicMethods.applescript}
+							disabled={!isMac}
+						/>
+					</Select.Content>
+				</Select.Root>
+			</div>
 		</div>
 		<Dialog.Footer>
 			<Button onclick={handleSave} disabled={isSubmitting}>

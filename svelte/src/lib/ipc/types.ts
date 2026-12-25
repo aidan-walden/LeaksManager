@@ -1,9 +1,10 @@
 import type * as Models from './generated/leaks-manager/internal/models/models';
 
 // Wails types every Go slice as possibly null, and every enum as a TypeScript enum. The Go
-// models promise never to send a null list, so drop that null, and use plain string unions.
+// models promise never to send a null list, so drop that null, and use plain string unions
+// without the empty value Wails adds.
 type FromGo<T> = T extends string
-	? `${T}`
+	? Exclude<`${T}`, ''>
 	: T extends (infer Item)[]
 		? FromGo<Item>[]
 		: T extends object

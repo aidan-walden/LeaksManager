@@ -22,32 +22,49 @@ func TestUpdateSettingsChangesOnlyGivenFields(t *testing.T) {
 	equal(t, "make singles", settings.AutomaticallyMakeSingles, false)
 }
 
-func TestImportToAppleMusicNeedsMac(t *testing.T) {
-	for _, isMac := range []bool{true, false} {
+func TestAppleMusicMethodDefaults(t *testing.T) {
+	for isMac, method := range map[bool]models.AppleMusicMethod{true: models.AppleScript, false: models.UnofficialSDK} {
 		f := newFixture(t)
 		f.isMac = isMac
 		settings, err := f.GetSettings(f.ctx)
 		noErr(t, err)
-		equal(t, "default", settings.ImportToAppleMusic, isMac)
-		equal(t, "stored default", f.int(`SELECT import_to_apple_music FROM settings`) == 1, isMac)
+		equal(t, "import", settings.ImportToAppleMusic, isMac)
+		equal(t, "method", settings.AppleMusicMethod, method)
+	}
+}
 
-		settings, err = f.UpdateSettings(f.ctx, models.UpdateSettingsInput{ImportToAppleMusic: ptr(true)})
-		noErr(t, err)
-		equal(t, "enabled", settings.ImportToAppleMusic, isMac)
-		equal(t, "stored", f.int(`SELECT import_to_apple_music FROM settings`) == 1, isMac)
+func TestAppleScriptNeedsMac(t *testing.T) {
+	for _, isMac := range []bool{true, false} {
+		f := newFixture(t)
+		f.isMac = isMac
+		_, err := f.UpdateSettings(f.ctx, models.UpdateSettingsInput{
+			ImportToAppleMusic: ptr(true), AppleMusicMethod: ptr(models.AppleScript)})
+		equal(t, "accepted", err == nil, isMac)
 
-		// A database from a Mac.
-		f.exec(`UPDATE settings SET import_to_apple_music = 1`)
+		// A database from a Mac must not start uploads on another platform.
+		f.exec(`UPDATE settings SET import_to_apple_music = 1, apple_music_method = 'applescript'`)
 		f.song(models.CreateSongInput{Name: "Unsynced"})
 		data, err := f.GetInitialData(f.ctx)
 		noErr(t, err)
-		equal(t, "read", data.Settings.ImportToAppleMusic, isMac)
+		equal(t, "import", data.Settings.ImportToAppleMusic, isMac)
 		equal(t, "isMac", data.IsMac, isMac)
 		equal(t, "has unsynced changes", data.HasUnsyncedChanges, isMac)
+	}
+}
 
-		settings, err = f.UpdateSettings(f.ctx, models.UpdateSettingsInput{ImportToAppleMusic: ptr(false)})
+func TestUnofficialSDKWorksOnEveryPlatform(t *testing.T) {
+	for _, isMac := range []bool{true, false} {
+		f := newFixture(t)
+		f.isMac = isMac
+		f.song(models.CreateSongInput{Name: "Unsynced"})
+		_, err := f.UpdateSettings(f.ctx, models.UpdateSettingsInput{
+			ImportToAppleMusic: ptr(true), AppleMusicMethod: ptr(models.UnofficialSDK)})
 		noErr(t, err)
-		equal(t, "disabled", settings.ImportToAppleMusic, false)
+		data, err := f.GetInitialData(f.ctx)
+		noErr(t, err)
+		equal(t, "import", data.Settings.ImportToAppleMusic, true)
+		equal(t, "method", data.Settings.AppleMusicMethod, models.UnofficialSDK)
+		equal(t, "has unsynced changes", data.HasUnsyncedChanges, true)
 	}
 }
 

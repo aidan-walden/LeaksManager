@@ -5,7 +5,7 @@ import type { CreateSongsInput, Result } from './types';
 type GoService = typeof Service;
 type GoBindings = {
 	[K in keyof GoService]: (
-		...args: Parameters<GoService[K]>
+		...args: Result<Parameters<GoService[K]>>
 	) => Promise<Result<Awaited<ReturnType<GoService[K]>>>>;
 };
 

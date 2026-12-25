@@ -30,6 +30,26 @@ export interface AliasInput {
     "artistIds": number[] | null;
 }
 
+/**
+ * AppleMusicMethod is how songs get into Apple Music.
+ */
+export enum AppleMusicMethod {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    /**
+     * AppleScript drives the Music app, so it needs macOS.
+     */
+    AppleScript = "applescript",
+
+    /**
+     * UnofficialSDK uploads to the user's iCloud Music Library from any platform.
+     */
+    UnofficialSDK = "sdk",
+};
+
 export interface Artist {
     "id": number;
     "name": string;
@@ -141,6 +161,7 @@ export interface Settings {
     "id": number;
     "clearTrackNumberOnUpload": boolean;
     "importToAppleMusic": boolean;
+    "appleMusicMethod": AppleMusicMethod;
     "automaticallyMakeSingles": boolean;
     "updatedAt": number;
 }
@@ -244,6 +265,7 @@ export interface UpdateProducerInput {
 export interface UpdateSettingsInput {
     "clearTrackNumberOnUpload"?: boolean | null;
     "importToAppleMusic"?: boolean | null;
+    "appleMusicMethod"?: AppleMusicMethod | null;
     "automaticallyMakeSingles"?: boolean | null;
 }
 

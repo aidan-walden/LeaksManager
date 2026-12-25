@@ -25,6 +25,7 @@ describe('+layout load', () => {
 					id: 1,
 					clearTrackNumberOnUpload: false,
 					importToAppleMusic: true,
+					appleMusicMethod: 'applescript',
 					automaticallyMakeSingles: false,
 					updatedAt: 1
 				},

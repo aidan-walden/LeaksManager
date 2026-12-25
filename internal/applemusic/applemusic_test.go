@@ -18,6 +18,7 @@ var errTimeout = errors.New("osascript: exit status 1: AppleEvent timed out. (-1
 // fake is both the Library and the Runner, so that calls records their relative order.
 type fake struct {
 	importOff bool
+	method    models.AppleMusicMethod
 	songs     []*models.SongReadable // nil at index i means song i+1 is missing
 	album     string
 	errs      map[string]error  // by call name
@@ -40,7 +41,7 @@ func (f *fake) call(name string) error {
 }
 
 func (f *fake) GetSettings(context.Context) (models.Settings, error) {
-	return models.Settings{ImportToAppleMusic: !f.importOff}, f.errs["settings"]
+	return models.Settings{ImportToAppleMusic: !f.importOff, AppleMusicMethod: f.method}, f.errs["settings"]
 }
 
 func (f *fake) UnsyncedSongIDs(context.Context) ([]int64, error) {
@@ -157,10 +158,18 @@ func TestSyncFailsOffMacOS(t *testing.T) {
 	s := f.syncer()
 	s.GOOS = "linux"
 	result, err := s.Sync(t.Context())
-	wantError(t, err, "Apple Music sync is only available on macOS")
+	wantError(t, err, "AppleScript sync is only available on macOS")
 	if result.Results == nil {
 		t.Error("Results is nil")
 	}
+	wantEqual(t, "calls", f.calls, nil)
+}
+
+func TestUnofficialSDKNeverRunsAppleScript(t *testing.T) {
+	f := newFake(newSong(1, ""))
+	f.method = models.UnofficialSDK
+	_, err := f.syncer().Sync(t.Context())
+	wantError(t, err, "syncing with the unofficial SDK is not available yet")
 	wantEqual(t, "calls", f.calls, nil)
 }
 

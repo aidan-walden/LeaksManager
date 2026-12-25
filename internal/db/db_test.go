@@ -7,7 +7,11 @@ import (
 	"testing"
 )
 
-const latest = 4
+const (
+	latest = 5
+	// The last migration of the releases that didn't record a version.
+	lastUnversioned = 4
+)
 
 func version(t *testing.T, conn *sql.DB) int {
 	t.Helper()
@@ -70,7 +74,7 @@ func TestLegacyDatabases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for had := 1; had <= latest; had++ {
+	for had := 1; had <= lastUnversioned; had++ {
 		path := filepath.Join(t.TempDir(), "legacy.db")
 		raw, err := sql.Open("sqlite", path)
 		if err != nil {

@@ -131,12 +131,23 @@ type ProducerWithAliases struct {
 	Aliases []ProducerAlias `json:"aliases"`
 }
 
+// AppleMusicMethod is how songs get into Apple Music.
+type AppleMusicMethod string
+
+const (
+	// AppleScript drives the Music app, so it needs macOS.
+	AppleScript AppleMusicMethod = "applescript"
+	// UnofficialSDK uploads to the user's iCloud Music Library from any platform.
+	UnofficialSDK AppleMusicMethod = "sdk"
+)
+
 type Settings struct {
-	ID                       int64 `json:"id"`
-	ClearTrackNumberOnUpload bool  `json:"clearTrackNumberOnUpload"`
-	ImportToAppleMusic       bool  `json:"importToAppleMusic"`
-	AutomaticallyMakeSingles bool  `json:"automaticallyMakeSingles"`
-	UpdatedAt                int64 `json:"updatedAt"`
+	ID                       int64            `json:"id"`
+	ClearTrackNumberOnUpload bool             `json:"clearTrackNumberOnUpload"`
+	ImportToAppleMusic       bool             `json:"importToAppleMusic"`
+	AppleMusicMethod         AppleMusicMethod `json:"appleMusicMethod"`
+	AutomaticallyMakeSingles bool             `json:"automaticallyMakeSingles"`
+	UpdatedAt                int64            `json:"updatedAt"`
 }
 
 type InitialData struct {
@@ -217,9 +228,10 @@ type UpdateProducerInput struct {
 }
 
 type UpdateSettingsInput struct {
-	ClearTrackNumberOnUpload *bool `json:"clearTrackNumberOnUpload,omitempty"`
-	ImportToAppleMusic       *bool `json:"importToAppleMusic,omitempty"`
-	AutomaticallyMakeSingles *bool `json:"automaticallyMakeSingles,omitempty"`
+	ClearTrackNumberOnUpload *bool             `json:"clearTrackNumberOnUpload,omitempty"`
+	ImportToAppleMusic       *bool             `json:"importToAppleMusic,omitempty"`
+	AppleMusicMethod         *AppleMusicMethod `json:"appleMusicMethod,omitempty"`
+	AutomaticallyMakeSingles *bool             `json:"automaticallyMakeSingles,omitempty"`
 }
 
 // --- Import workflow ---
