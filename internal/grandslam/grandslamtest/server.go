@@ -42,21 +42,24 @@ const (
 type Server struct {
 	T *testing.T
 
-	Protocol    string // "s2k" if empty
-	NoKeys      bool   // The account uses codes.
-	NoFactor    bool   // The password is enough.
-	HTML        bool   // The challenge comes in a web page instead of as JSON.
-	LookupFails int    // the status of the second-factor pages
-	PasswordErr int    // the error code for the password check
-	RefuseOnce  int    // like PasswordErr, but only for the first request
-	SubmitFails bool
-	NoToken     bool // Apple accepts the key but sends no token.
-	BusyOnce    bool // HTTP 503 once after the key was accepted
-	XcodeOnly   bool // Only one of the header styles works.
-	BrowserOnly bool
+	Protocol     string // "s2k" if empty
+	NoKeys       bool   // The account uses codes.
+	NoFactor     bool   // The password is enough.
+	HTML         bool   // The challenge comes in a web page instead of as JSON.
+	LookupFails  int    // the status of the second-factor pages
+	PasswordErr  int    // the error code for the password check
+	ProofErr     int    // like PasswordErr, but only when the proof of the password arrives
+	RefuseOnce   int    // like PasswordErr, but only for the first request
+	SubmitFails  bool
+	KeyPageFails int  // the status of only the page that has the challenge
+	NoToken      bool // Apple accepts the key but sends no token.
+	BusyOnce     bool // HTTP 503 once after the key was accepted
+	XcodeOnly    bool // Only one of the header styles works.
+	BrowserOnly  bool
 
 	Verified bool
 	Logins   int // completed password checks
+	Proofs   int // how often the proof of a password arrived
 	Pages    int // requests for the second factor
 
 	key       *ecdsa.PrivateKey
@@ -129,7 +132,12 @@ func (s *Server) RoundTrip(req *http.Request) (*http.Response, error) {
 	case "POST /grandslam/GsService2":
 		status, answer = s.checkPassword(body)
 	case "GET /auth", "GET /auth/verify/security/key":
-		if status = s.checkPage(req); status == http.StatusOK {
+		if status = s.checkPage(req); s.KeyPageFails != 0 && status == http.StatusOK {
+			answer = []byte("<html></html>")
+			if req.URL.Path != "/auth" {
+				status = s.KeyPageFails
+			}
+		} else if status == http.StatusOK {
 			answer = s.page(req.URL.Path != "/auth")
 		}
 	case "POST /auth/verify/security/key":
@@ -185,6 +193,10 @@ func (s *Server) checkPassword(body []byte) (int, []byte) {
 	}
 	if r.Operation != "complete" || r.Challenge != "cookie" {
 		s.T.Errorf("operation %q with %q", r.Operation, r.Challenge)
+	}
+	s.Proofs++
+	if s.ProofErr != 0 {
+		return refuse(s.ProofErr)
 	}
 	client, server, key := s.proofs(r.Username)
 	if r.Username != Username || !bytes.Equal(client, r.Proof) {

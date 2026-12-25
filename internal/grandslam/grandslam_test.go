@@ -138,6 +138,7 @@ func TestSecondFactorLookup(t *testing.T) {
 	}{
 		{grandslamtest.Server{NoKeys: true}, ErrNoSecurityKey},
 		{grandslamtest.Server{LookupFails: 401}, StatusError(401)},
+		{grandslamtest.Server{KeyPageFails: 412}, StatusError(412)},
 	} {
 		client := newClient(t, &test.server)
 		session, err := client.Login(t.Context(), username, password)
@@ -147,6 +148,9 @@ func TestSecondFactorLookup(t *testing.T) {
 		if _, err := client.SecurityKeyChallenge(t.Context(), session); !errors.Is(err, test.want) {
 			t.Errorf("err = %v, want %v", err, test.want)
 		}
+		if want := 2 * len(pages); test.want != ErrNoSecurityKey && test.server.Pages != want {
+			t.Errorf("%d requests, want %d", test.server.Pages, want)
+		}
 	}
 }
 
@@ -155,9 +159,10 @@ func TestParseChallenge(t *testing.T) {
 		`{}`:                      "",
 		`{"fsaChallenge":{}}`:     "",
 		`{"fsaChallenge":"what"}`: "unreadable",
-		`{"fsaChallenge":{"challenge":"YQ","rpId":"example.com","keyHandles":["YQ"]}}`:             "not for apple.com",
-		`{"fsaChallenge":{"challenge":"YQ","rpId":"apple.com"}}`:                                   "unreadable",
-		`{"fsaChallenge":{"challenge":"-_8=","rpId":"apple.com","allowedCredentials":"YQ==,+/8"}}`: "ok",
+		`{"fsaChallenge":{"challenge":"YQ","rpId":"example.com","keyHandles":["YQ"]}}`:                                        "not for apple.com",
+		`{"fsaChallenge":{"challenge":"YQ","rpId":"apple.com"}}`:                                                              "unreadable",
+		`{"fsaChallenge":{"challenge":"-_8=","rpId":"apple.com","allowedCredentials":"YQ==,+/8"}}`:                            "ok",
+		`{"fsaChallenge":null,"direct":{"fsaChallenge":{"challenge":"-_8=","rpId":"apple.com","keyHandles":["YQ==","+/8"]}}}`: "ok",
 	} {
 		challenge, err := parseChallenge([]byte(page))
 		switch {
@@ -205,6 +210,21 @@ func TestDeviceIsReplacedOnlyWhenRefused(t *testing.T) {
 	_, err := client.Login(t.Context(), username, password)
 	if refused, ok := errors.AsType[*RefusedError](err); !ok || refused.Code != -22410 || registered != 2 {
 		t.Errorf("err = %v after %d devices", err, registered)
+	}
+}
+
+func TestRefusedPasswordIsNeverSentTwice(t *testing.T) {
+	for _, code := range []int{-20209, -22421} {
+		server := &grandslamtest.Server{ProofErr: code}
+		client := newClient(t, server) // fails if it registers a device
+		_, err := client.Login(t.Context(), username, password)
+		if err == nil || server.Proofs != 1 {
+			t.Errorf("%d: %v after %d proofs", code, err, server.Proofs)
+		}
+		locked := code == -20209
+		if errors.Is(err, ErrLocked) != locked || (loadDevice(client.devicePath) != nil) != locked {
+			t.Errorf("%d: %v, or the wrong device is kept", code, err)
+		}
 	}
 }
 

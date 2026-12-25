@@ -63,7 +63,7 @@ func (a *Account) SignIn(ctx context.Context, username, password string) (models
 	switch {
 	case keyErr == nil:
 		return models.AppleSignIn{LoginID: &pending.id, SecurityKey: true}, nil
-	case errors.Is(keyErr, grandslam.ErrWrongPassword), ctx.Err() != nil:
+	case !mayAskStore(keyErr), ctx.Err() != nil:
 		return models.AppleSignIn{}, keyErr
 	}
 
@@ -87,6 +87,15 @@ func (a *Account) SignIn(ctx context.Context, username, password string) (models
 	return signIn, nil
 }
 
+// mayAskStore reports whether the store's sign-in may try the password after GrandSlam failed.
+// Once Apple has refused a password, sending it again could lock the account.
+func mayAskStore(err error) bool {
+	if refused, ok := errors.AsType[*grandslam.RefusedError](err); ok && refused.PasswordSent {
+		return false
+	}
+	return !errors.Is(err, grandslam.ErrWrongPassword) && !errors.Is(err, grandslam.ErrLocked)
+}
+
 // startKeySignIn returns grandslam.ErrNoSecurityKey if the account doesn't use one.
 func (a *Account) startKeySignIn(ctx context.Context, username, password string) (*keySignIn, error) {
 	p := &keySignIn{
@@ -98,7 +107,7 @@ func (a *Account) startKeySignIn(ctx context.Context, username, password string)
 	if err := p.login(ctx); err != nil {
 		return nil, stepError("password check", err)
 	}
-	if p.session.Token != "" { // Nothing is left to confirm.
+	if p.session.Token != "" && !p.session.SecondFactor { // Nothing is left to confirm.
 		return nil, grandslam.ErrNoSecurityKey
 	}
 	if _, err := p.client.SecurityKeyChallenge(ctx, p.session); err != nil {
@@ -212,6 +221,7 @@ func (a *Account) finishKeySignIn(ctx context.Context, p *keySignIn) error {
 		return stepError("sign-in token", err)
 	}
 	if p.session.Token == "" {
+		p.verified = false // Only another touch can help.
 		return stepError("sign-in token", errors.New("Apple accepted the security key but sent no token"))
 	}
 

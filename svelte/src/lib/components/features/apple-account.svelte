@@ -82,7 +82,8 @@
 		const entered = pin;
 		pin = '';
 		const result = await ipcActions.useAppleSecurityKey(id, entered);
-		if (loginId !== id) return; // canceled
+		// Canceling can come too late to stop the sign-in.
+		if (loginId !== id) return result.done && !closed ? loadAccount() : undefined;
 		if (result.done) {
 			loginId = null;
 			await loadAccount();

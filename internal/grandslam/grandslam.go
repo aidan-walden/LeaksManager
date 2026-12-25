@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,7 @@ const (
 
 var (
 	ErrWrongPassword = errors.New("the Apple ID or password is wrong")
+	ErrLocked        = errors.New("Apple has locked this account. Unlock it at iforgot.apple.com before you try again")
 	ErrNoSecurityKey = errors.New("this account has no security keys")
 )
 
@@ -48,6 +50,10 @@ var (
 type RefusedError struct {
 	Code    int
 	Message string
+
+	// PasswordSent is set if Apple refused the proof of the password. That can count as a
+	// failed attempt, and too many of those lock the account.
+	PasswordSent bool
 }
 
 func (e *RefusedError) Error() string {
@@ -81,6 +87,7 @@ type Client struct {
 	http       *http.Client
 	devicePath string
 	device     *account.DeviceProfile
+	confirmed  bool     // Apple accepted a security key from this device.
 	page       identity // the one that Apple accepted
 }
 
@@ -112,10 +119,14 @@ type Session struct {
 	// second factor is verified.
 	Token string
 
+	// SecondFactor is set if Apple still wants more than the password.
+	SecondFactor bool
+
 	identityToken string
 }
 
-// Login checks the password. Call it again after the second factor to get the token.
+// Login checks the password. Call it again after the second factor to get the token. It never
+// sends the proof of the password twice.
 func (c *Client) Login(ctx context.Context, username, password string) (Session, error) {
 	if c.device == nil {
 		c.device = loadDevice(c.devicePath)
@@ -123,7 +134,14 @@ func (c *Client) Login(ctx context.Context, username, password string) (Session,
 	var refusal error
 	if c.device != nil {
 		session, err := c.login(ctx, username, password)
-		if _, refused := errors.AsType[*RefusedError](err); !refused {
+		refused, ok := errors.AsType[*RefusedError](err)
+		if !ok || c.confirmed {
+			return session, err
+		}
+		if refused.PasswordSent {
+			// The device may be at fault, so the user's next attempt gets a new one.
+			c.device = nil
+			_ = os.Remove(c.devicePath)
 			return session, err
 		}
 		refusal = err // Apple may have forgotten the saved device.
@@ -159,9 +177,15 @@ func (c *Client) login(ctx context.Context, username, password string) (Session,
 	complete, err := call[struct {
 		Proof   []byte `plist:"M2"`
 		Session []byte `plist:"spd"`
+		Status  struct {
+			SecondFactor string `plist:"au"`
+		}
 	}](ctx, c, map[string]any{
 		"o": "complete", "u": username, "c": start.Challenge, "M1": proof.client,
 	})
+	if refused, ok := errors.AsType[*RefusedError](err); ok {
+		refused.PasswordSent = true
+	}
 	if err != nil {
 		return Session{}, err
 	}
@@ -187,6 +211,7 @@ func (c *Client) login(ctx context.Context, username, password string) (Session,
 	}
 	return Session{
 		Token:         session.Tokens["com.apple.gs.idms.pet"].Token,
+		SecondFactor:  complete.Status.SecondFactor != "",
 		identityToken: base64.StdEncoding.EncodeToString([]byte(session.ID + ":" + session.Token)),
 	}, nil
 }
@@ -235,6 +260,8 @@ func call[T any](ctx context.Context, c *Client, request map[string]any) (respon
 	case 0:
 	case -22406, -20101, -20970: // Never repeat these: Apple locks the account.
 		return response, ErrWrongPassword
+	case -20209, -20210:
+		return response, ErrLocked
 	default:
 		return response, &RefusedError{Code: s.Code, Message: s.Message}
 	}
@@ -315,7 +342,6 @@ func (c *Client) SecurityKeyChallenge(ctx context.Context, session Session) (*Ch
 func (c *Client) challenge(ctx context.Context, session Session) (*Challenge, error) {
 	// The first address starts the session that the second needs. Either can have the
 	// challenge, and some accounts get an error from the first.
-	var opened bool
 	var status int
 	var bodies [][]byte
 	for _, target := range []string{authURL, keyURL} {
@@ -328,7 +354,6 @@ func (c *Client) challenge(ctx context.Context, session Session) (*Challenge, er
 		if status, body, err = c.do(ctx, http.MethodGet, target, headers, nil); err != nil {
 			return nil, err
 		}
-		opened = opened || succeeded(status)
 		bodies = append([][]byte{body}, bodies...) // The newest first.
 	}
 	for _, body := range bodies {
@@ -342,8 +367,9 @@ func (c *Client) challenge(ctx context.Context, session Session) (*Challenge, er
 			return nil, errors.New("the account has security keys, but Apple sent no challenge")
 		}
 	}
-	if !opened {
-		return nil, StatusError(status) // This can't tell whether the account has keys.
+	// Only the second address knows whether the account has keys.
+	if !succeeded(status) {
+		return nil, StatusError(status)
 	}
 	return nil, ErrNoSecurityKey
 }
@@ -351,11 +377,22 @@ func (c *Client) challenge(ctx context.Context, session Session) (*Challenge, er
 // parseChallenge returns nil if there is none. Apple sends it as JSON or inside a script of
 // a web page.
 func parseChallenge(page []byte) (*Challenge, error) {
-	_, rest, found := bytes.Cut(page, []byte(`"fsaChallenge"`))
-	if !found {
-		return nil, nil
+	for {
+		_, rest, found := bytes.Cut(page, []byte(`"fsaChallenge"`))
+		if !found {
+			return nil, nil
+		}
+		// An empty one can come before the real one.
+		if challenge, err := decodeChallenge(rest); challenge != nil || err != nil {
+			return challenge, err
+		}
+		page = rest
 	}
-	rest, found = bytes.CutPrefix(bytes.TrimSpace(rest), []byte(":"))
+}
+
+// decodeChallenge reads the value after its name. It returns nil for null and {}.
+func decodeChallenge(rest []byte) (*Challenge, error) {
+	rest, found := bytes.CutPrefix(bytes.TrimSpace(rest), []byte(":"))
 	var fsa struct {
 		Challenge          string
 		RPID               string
@@ -366,7 +403,7 @@ func parseChallenge(page []byte) (*Challenge, error) {
 		return nil, errors.New("unreadable security-key challenge")
 	}
 	if fsa.Challenge == "" {
-		return nil, nil // null or {}
+		return nil, nil
 	}
 	if fsa.RPID != RelyingParty {
 		return nil, errors.New("the security-key challenge is not for apple.com")
@@ -448,6 +485,7 @@ func (c *Client) SubmitAssertion(ctx context.Context, session Session, challenge
 	if !succeeded(status) {
 		return serviceError(status, page)
 	}
+	c.confirmed = true
 	return nil
 }
 

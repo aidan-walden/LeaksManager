@@ -170,7 +170,7 @@ func TestSignInWithoutASecurityKey(t *testing.T) {
 	}{
 		"codes":           {server: grandslamtest.Server{NoKeys: true}},
 		"no factor":       {server: grandslamtest.Server{NoFactor: true}},
-		"refused":         {grandslamtest.Server{PasswordErr: -20209}, "password check: Apple refused with code -20209"},
+		"refused":         {grandslamtest.Server{PasswordErr: -22410}, "password check: Apple refused with code -22410"},
 		"unknown factors": {grandslamtest.Server{LookupFails: 403}, "security key lookup: Apple answered with HTTP 403"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -196,6 +196,34 @@ func TestWrongPasswordIsSentOnce(t *testing.T) {
 	_, err := a.SignIn(t.Context(), appleID, "wrong secret")
 	if err == nil || strings.Contains(err.Error(), "wrong secret") || len(store.secrets) != 0 {
 		t.Errorf("err = %v, store got %q", err, store.secrets)
+	}
+}
+
+func TestRefusedPasswordStopsTheSignIn(t *testing.T) {
+	for _, code := range []int{-22406, -20209, -20210, -20283, -22421} {
+		server := &grandslamtest.Server{ProofErr: code}
+		a, store := newSignIn(t, server)
+		if _, err := a.SignIn(t.Context(), appleID, password); err == nil || server.Proofs != 1 || len(store.secrets) != 0 {
+			t.Errorf("%d: %v after %d proofs, store got %d", code, err, server.Proofs, len(store.secrets))
+		}
+	}
+}
+
+func TestMissingTokenAsksForTheKeyAgain(t *testing.T) {
+	server := &grandslamtest.Server{NoToken: true}
+	a, _ := newSignIn(t, server)
+	id := startWithKey(t, a)
+	touches := 0
+	signWithKey = func(_ context.Context, req securitykey.Request) (securitykey.Assertion, error) {
+		touches++
+		return server.Sign(req), nil
+	}
+	if _, err := a.UseSecurityKey(t.Context(), id, ""); err == nil {
+		t.Error("no error without a token")
+	}
+	server.NoToken = false
+	if got, err := a.UseSecurityKey(t.Context(), id, ""); err != nil || !got.Done || touches != 2 {
+		t.Errorf("%+v, %v after %d touches", got, err, touches)
 	}
 }
 
