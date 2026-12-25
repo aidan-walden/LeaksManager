@@ -3,6 +3,7 @@ package library
 import (
 	"database/sql"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -310,7 +311,7 @@ func (f fixture) push(track *models.ICloudTrack, songID int64) models.ICloudEdit
 	noErr(f.t, err)
 	push.Edit.Apply(&track.Tags)
 	noErr(f.t, f.MarkSongUploaded(f.ctx, testAccount, songID, *track, push))
-	equal(f.t, "unsynced after a push", f.unsynced(), []int64{})
+	equal(f.t, "unsynced after a push", slices.Contains(f.unsynced(), songID), false)
 	return *push.Edit
 }
 
@@ -456,6 +457,18 @@ func TestAlbumEditedInAppleMusic(t *testing.T) {
 		}
 		equal(t, "songs", f.int(`SELECT COUNT(*) FROM songs WHERE album_id = ?`, *f.readable(ids[0]).AlbumID), 3)
 		equal(t, "albums", albums(f), 2)
+	})
+
+	t.Run("back to the name that the others still have there", func(t *testing.T) {
+		f, tracks, ids, _ := setup(t)
+		f.exec(`UPDATE albums SET name = 'Mine'`)
+		f.push(&tracks[0], ids[0]) // The others aren't pushed yet.
+		tracks[0].Tags.Album = "Album"
+		f.edit(tracks[0])
+		equal(t, "the edited song's album", f.readable(ids[0]).Album.Name, "Album")
+		equal(t, "the others' album", f.readable(ids[1]).Album.Name, "Mine")
+		equal(t, "unsynced", f.unsynced(), ids[1:])
+		equal(t, "sent", f.push(&tracks[1], ids[1]), models.ICloudEdit{Album: ptr("Mine")})
 	})
 
 	t.Run("a song that isn't in Apple Music", func(t *testing.T) {

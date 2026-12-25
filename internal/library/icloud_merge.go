@@ -430,7 +430,8 @@ func moveToICloudAlbum(ctx context.Context, tx *sql.Tx, account string, song mod
 }
 
 // editedAsAWhole reports whether all songs of the song's album have the same new album name and
-// artist in Apple Music, and returns the other ones.
+// artist in Apple Music, and returns the other ones. It isn't so if one of them has an edit of
+// these here that Apple doesn't have yet.
 func editedAsAWhole(ctx context.Context, tx *sql.Tx, account string, song models.SongReadable, edited fields) (others []icloudLink, whole bool, err error) {
 	link, err := findICloudLink(ctx, tx, account, song.ID)
 	if err != nil || link == nil || edited.has(albumArtistField) && link.tags.AlbumArtist == "" {
@@ -444,6 +445,10 @@ func editedAsAWhole(ctx context.Context, tx *sql.Tx, account string, song models
 		other, err := findICloudLink(ctx, tx, account, id)
 		if err != nil || other == nil || other.seen == nil || !other.listed ||
 			differences(other.tags, link.tags)&edited&(albumField|albumArtistField) != 0 {
+			return nil, false, err
+		}
+		values, err := songValuesOf(ctx, tx, id)
+		if err != nil || values.changed(*other.seen, other.base)&edited&(albumField|albumArtistField) != 0 {
 			return nil, false, err
 		}
 		others = append(others, *other)
