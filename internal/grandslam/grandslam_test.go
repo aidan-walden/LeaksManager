@@ -6,10 +6,13 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -225,6 +228,27 @@ func TestRefusedPasswordIsNeverSentTwice(t *testing.T) {
 		if errors.Is(err, ErrLocked) != locked || (loadDevice(client.devicePath) != nil) != locked {
 			t.Errorf("%d: %v, or the wrong device is kept", code, err)
 		}
+	}
+}
+
+func TestEveryRequestGetsItsOwnConnection(t *testing.T) {
+	var opened atomic.Int32
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+	client := New("", nil)
+	for range 4 {
+		if _, _, err := client.do(t.Context(), http.MethodPost, server.URL, nil, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if opened.Load() != 4 {
+		t.Errorf("4 requests used %d connections", opened.Load())
 	}
 }
 

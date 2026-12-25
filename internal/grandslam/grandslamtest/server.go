@@ -53,7 +53,7 @@ type Server struct {
 	SubmitFails  bool
 	KeyPageFails int  // the status of only the page that has the challenge
 	NoToken      bool // Apple accepts the key but sends no token.
-	BusyOnce     bool // HTTP 503 once after the key was accepted
+	Busy         int  // how many password checks get HTTP 503 once the key was accepted
 	XcodeOnly    bool // Only one of the header styles works.
 	BrowserOnly  bool
 
@@ -176,8 +176,8 @@ func (s *Server) checkPassword(body []byte) (int, []byte) {
 	if s.PasswordErr != 0 {
 		return refuse(s.PasswordErr)
 	}
-	if s.Verified && s.BusyOnce {
-		s.BusyOnce = false
+	if s.Verified && s.Busy > 0 {
+		s.Busy--
 		return http.StatusServiceUnavailable, nil
 	}
 

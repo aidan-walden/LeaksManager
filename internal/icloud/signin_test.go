@@ -66,7 +66,7 @@ func startWithKey(t *testing.T, a *Account) string {
 }
 
 func TestSignInWithASecurityKey(t *testing.T) {
-	server := &grandslamtest.Server{BusyOnce: true}
+	server := &grandslamtest.Server{Busy: 4}
 	a, store := newSignIn(t, server)
 	id := startWithKey(t, a)
 	if len(store.secrets) != 0 {

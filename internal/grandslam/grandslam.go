@@ -38,6 +38,9 @@ const (
 	keyURL   = "https://gsa.apple.com/auth/verify/security/key"
 
 	maxBody = 4 << 20
+
+	startTries = 3
+	startDelay = 500 * time.Millisecond
 )
 
 var (
@@ -95,9 +98,7 @@ type Client struct {
 // Apple, whose servers for this use Apple's own root certificates.
 func New(devicePath string, transport http.RoundTripper) *Client {
 	if transport == nil {
-		secure := http.DefaultTransport.(*http.Transport).Clone()
-		secure.TLSClientConfig = account.WithAppleRootCAs(nil)
-		transport = secure
+		transport = newTransport()
 	}
 	jar, _ := cookiejar.New(nil) // never fails
 	return &Client{
@@ -111,6 +112,15 @@ func New(devicePath string, transport http.RoundTripper) *Client {
 		},
 		devicePath: devicePath,
 	}
+}
+
+// newTransport opens a connection for every request: Apple answers the fourth request on one,
+// and at times the third, with HTTP 503. It then does so for all that follow.
+func newTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = account.WithAppleRootCAs(nil)
+	transport.DisableKeepAlives = true
+	return transport
 }
 
 // Session is what Apple returns for a correct password.
@@ -155,17 +165,38 @@ func (c *Client) Login(ctx context.Context, username, password string) (Session,
 	return c.login(ctx, username, password)
 }
 
+type loginStart struct {
+	Iterations int    `plist:"i"`
+	Salt       []byte `plist:"s"`
+	PublicKey  []byte `plist:"B"`
+	Protocol   string `plist:"sp"`
+	Challenge  string `plist:"c"`
+}
+
+// start begins a password check. Some of Apple's servers are busy when others are not, so it
+// tries again, which is safe because nothing in it depends on the password.
+func (c *Client) start(ctx context.Context, srp srpClient, username string) (start loginStart, err error) {
+	for try := range startTries {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return start, ctx.Err()
+			case <-time.After(startDelay):
+			}
+		}
+		start, err = call[loginStart](ctx, c, map[string]any{
+			"o": "init", "u": username, "A2k": srp.pub.Bytes(), "ps": []string{"s2k", "s2k_fo"},
+		})
+		if !errors.Is(err, StatusError(http.StatusServiceUnavailable)) {
+			break
+		}
+	}
+	return start, err
+}
+
 func (c *Client) login(ctx context.Context, username, password string) (Session, error) {
 	srp := newSRPClient()
-	start, err := call[struct {
-		Iterations int    `plist:"i"`
-		Salt       []byte `plist:"s"`
-		PublicKey  []byte `plist:"B"`
-		Protocol   string `plist:"sp"`
-		Challenge  string `plist:"c"`
-	}](ctx, c, map[string]any{
-		"o": "init", "u": username, "A2k": srp.pub.Bytes(), "ps": []string{"s2k", "s2k_fo"},
-	})
+	start, err := c.start(ctx, srp, username)
 	if err != nil {
 		return Session{}, err
 	}
