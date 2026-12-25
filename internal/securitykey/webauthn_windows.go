@@ -12,8 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Sign shows the security-key dialog of Windows. It asks for the PIN itself, so Sign never
-// returns a PINError.
+// Sign shows the security-key dialog of Windows. If the key insists on its PIN, the
+// dialog asks for it, so Sign never returns a PINError.
 func Sign(ctx context.Context, req Request) (Assertion, error) {
 	cancelID, err := winhello.CancellationID()
 	if err != nil {
@@ -32,7 +32,7 @@ func Sign(ctx context.Context, req Request) (Assertion, error) {
 		&winhello.AuthenticatorGetAssertionOptions{
 			Timeout:                     2 * time.Minute,
 			AuthenticatorAttachment:     winhello.WinHelloAuthenticatorAttachmentCrossPlatform,
-			UserVerificationRequirement: winhello.WinHelloUserVerificationRequirementPreferred,
+			UserVerificationRequirement: winhello.WinHelloUserVerificationRequirementDiscouraged,
 			CancellationID:              cancelID,
 		})
 	if ctx.Err() != nil {

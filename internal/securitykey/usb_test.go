@@ -31,7 +31,7 @@ type virtualKey struct {
 	t           *testing.T
 	credentials map[string]*ecdsa.PrivateKey
 	pin         string
-	private     bool // It admits to its credentials only after the PIN.
+	alwaysPIN   bool // It signs nothing without the PIN.
 	noTouch     transport.StatusCode
 	waitForever bool
 
@@ -68,6 +68,7 @@ func (k *virtualKey) CBOR(ctx context.Context, data []byte) (transport.CBORRespo
 			Versions: protocol.Versions{"FIDO_2_0", "FIDO_2_1"},
 			Options: map[protocol.Option]bool{
 				protocol.OptionClientPIN: k.pin != "", protocol.OptionPinUvAuthToken: true, protocol.OptionUserPresence: true,
+				protocol.OptionAlwaysUv: k.alwaysPIN,
 			},
 			PinUvAuthProtocols:       []protocol.PinUvAuthProtocol{protocol.PinUvAuthProtocolTwo},
 			MaxCredentialCountInList: 1,
@@ -169,11 +170,14 @@ func (k *virtualKey) getAssertion(req protocol.AuthenticatorGetAssertionRequest)
 	}
 	id := req.AllowList[0].ID
 	private := k.credentials[string(id)]
-	if private == nil || k.private && !verified {
+	if private == nil {
 		return nil, transport.CTAP2_ERR_NO_CREDENTIALS
 	}
 	var flags protocol.AuthDataFlag
 	if up, set := req.Options[protocol.OptionUserPresence]; up || !set {
+		if k.alwaysPIN && !verified {
+			return nil, transport.CTAP2_ERR_PUAT_REQUIRED
+		}
 		if k.noTouch != 0 {
 			return nil, k.noTouch
 		}
@@ -251,33 +255,42 @@ func TestSignWithATouch(t *testing.T) {
 	}
 }
 
-func TestSignWithAPIN(t *testing.T) {
-	for _, private := range []bool{false, true} {
-		key := newKey(t, "mine")
-		key.pin, key.private = "1234", private
-
-		_, err := sign(t.Context(), request(""), plugged(key))
-		if needed, ok := errors.AsType[*PINError](err); !ok || needed.Wrong {
-			t.Fatalf("without a PIN: %v", err)
-		}
-		_, err = sign(t.Context(), request("9999"), plugged(key))
-		if needed, ok := errors.AsType[*PINError](err); !ok || !needed.Wrong || needed.Tries != 7 {
-			t.Fatalf("wrong PIN: %v", err)
-		}
-		if key.touches != 0 {
-			t.Error("asked for a touch before the PIN")
-		}
-		got, err := sign(t.Context(), request("1234"), plugged(key))
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkAssertion(t, key, request("1234"), got, protocol.AuthDataFlagUserPresent|protocol.AuthDataFlagUserVerified)
+func TestSignDoesNotNeedThePIN(t *testing.T) {
+	key := newKey(t, "mine")
+	key.pin = "1234"
+	got, err := sign(t.Context(), request(""), plugged(key))
+	if err != nil {
+		t.Fatal(err)
 	}
+	checkAssertion(t, key, request(""), got, protocol.AuthDataFlagUserPresent)
+}
+
+func TestSignWithAPIN(t *testing.T) {
+	key := newKey(t, "mine")
+	key.pin, key.alwaysPIN = "1234", true
+
+	_, err := sign(t.Context(), request(""), plugged(key))
+	if needed, ok := errors.AsType[*PINError](err); !ok || needed.Wrong {
+		t.Fatalf("without a PIN: %v", err)
+	}
+	_, err = sign(t.Context(), request("9999"), plugged(key))
+	if needed, ok := errors.AsType[*PINError](err); !ok || !needed.Wrong || needed.Tries != 7 {
+		t.Fatalf("wrong PIN: %v", err)
+	}
+	if key.touches != 0 {
+		t.Error("asked for a touch before the PIN")
+	}
+	got, err := sign(t.Context(), request("1234"), plugged(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAssertion(t, key, request("1234"), got, protocol.AuthDataFlagUserPresent|protocol.AuthDataFlagUserVerified)
 }
 
 func TestSignFailures(t *testing.T) {
 	stranger, strangerWithPIN, dead := newKey(t, "x"), newKey(t, "x"), newKey(t, "mine")
 	strangerWithPIN.pin, dead.pin, dead.tries = "1234", "1234", 0
+	dead.alwaysPIN = true
 	untouched, declined := newKey(t, "mine"), newKey(t, "mine")
 	untouched.noTouch = transport.CTAP2_ERR_USER_ACTION_TIMEOUT
 	declined.noTouch = transport.CTAP2_ERR_OPERATION_DENIED

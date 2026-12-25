@@ -93,11 +93,10 @@ func waitForKeys(ctx context.Context, enumerate backend.Enumerator) ([]*authenti
 	}
 }
 
-// chooseKey finds the key that is registered, without a touch. The ID is nil if the key may
-// know it but only tells after its PIN.
+// chooseKey finds the key that is registered, without a touch.
 func chooseKey(ctx context.Context, devices []*authenticator.Device, req Request) (*authenticator.Device, []byte, error) {
 	for _, device := range devices {
-		id, err := findCredential(ctx, device, nil, req)
+		id, err := findCredential(ctx, device, req)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -105,23 +104,13 @@ func chooseKey(ctx context.Context, devices []*authenticator.Device, req Request
 			return device, id, nil
 		}
 	}
-	if len(devices) > 1 { // A PIN for one key would use up the tries of another.
-		return nil, nil, ErrWrongKey
-	}
-	info, err := devices[0].GetInfo(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !info.Options[protocol.OptionClientPIN] {
-		return nil, nil, ErrWrongKey
-	}
-	return devices[0], nil, nil
+	return nil, nil, ErrWrongKey
 }
 
 // findCredential asks for one credential at a time, because some keys take no more at once.
-func findCredential(ctx context.Context, device *authenticator.Device, token []byte, req Request) ([]byte, error) {
+func findCredential(ctx context.Context, device *authenticator.Device, req Request) ([]byte, error) {
 	for _, id := range req.Credentials {
-		_, err := getAssertion(ctx, device, token, id, req, map[protocol.Option]bool{protocol.OptionUserPresence: false})
+		_, err := getAssertion(ctx, device, nil, id, req, map[protocol.Option]bool{protocol.OptionUserPresence: false})
 		if err == nil {
 			return id, nil
 		}
@@ -136,14 +125,6 @@ func signWith(ctx context.Context, device *authenticator.Device, id []byte, req 
 	token, err := verifyUser(ctx, device, req)
 	if err != nil {
 		return Assertion{}, err
-	}
-	if id == nil {
-		if id, err = findCredential(ctx, device, token, req); err != nil {
-			return Assertion{}, err
-		}
-		if id == nil {
-			return Assertion{}, ErrWrongKey
-		}
 	}
 	answer, err := getAssertion(ctx, device, token, id, req, nil)
 	if err != nil {
@@ -160,21 +141,23 @@ func signWith(ctx context.Context, device *authenticator.Device, id []byte, req 
 	return assertion, nil
 }
 
-// verifyUser does what browsers do unless a website asks otherwise: a key that has a
-// fingerprint or PIN checks it, and any other key only needs a touch.
+// verifyUser returns no token for most keys, even if they have a PIN, because Apple only
+// wants a touch. Only a key that is set to always check its fingerprint or PIN needs one.
 func verifyUser(ctx context.Context, device *authenticator.Device, req Request) (token []byte, err error) {
 	info, err := device.GetInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
-	hasPIN := info.Options[protocol.OptionClientPIN]
+	if !info.Options[protocol.OptionAlwaysUv] {
+		return nil, nil
+	}
 	if info.Options[protocol.OptionUserVerification] && req.PIN == "" {
 		token, err := device.GetPinUvAuthTokenUsingUV(ctx, protocol.PermissionGetAssertion, req.RelyingParty)
 		if err == nil || ctx.Err() != nil {
 			return token, err
 		}
 	}
-	if !hasPIN {
+	if !info.Options[protocol.OptionClientPIN] {
 		return nil, nil
 	}
 	if req.PIN == "" {
