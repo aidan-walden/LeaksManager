@@ -199,11 +199,13 @@ func (s *Service) GetAppleAccount() (models.AppleAccount, error) {
 
 // SignInToApple sends the password to Apple. It is never stored.
 func (s *Service) SignInToApple(ctx context.Context, username, password string) (models.AppleSignIn, error) {
-	loginID, err := s.account.SignIn(ctx, username, password)
-	if err != nil || loginID == "" {
-		return models.AppleSignIn{}, err
-	}
-	return models.AppleSignIn{LoginID: &loginID}, nil
+	return s.account.SignIn(ctx, username, password)
+}
+
+// UseAppleSecurityKey waits until the user inserts and touches the security key. Pass a PIN
+// only after a result that asks for it. CancelAppleSignIn stops the wait.
+func (s *Service) UseAppleSecurityKey(ctx context.Context, loginID, pin string) (models.AppleKeyResult, error) {
+	return s.account.UseSecurityKey(ctx, loginID, pin)
 }
 
 func (s *Service) SubmitAppleCode(ctx context.Context, loginID, code string) error {

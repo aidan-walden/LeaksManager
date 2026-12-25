@@ -42,6 +42,7 @@ export function createIpcActions(runtimeErrors: RuntimeErrorNotifier) {
 		syncSongsToAppleMusic: action('SyncSongsToAppleMusic'),
 		getAppleAccount: action('GetAppleAccount'),
 		signInToApple: action('SignInToApple'),
+		useAppleSecurityKey: action('UseAppleSecurityKey'),
 		submitAppleCode: action('SubmitAppleCode'),
 		cancelAppleSignIn: action('CancelAppleSignIn'),
 		signOutOfApple: action('SignOutOfApple')

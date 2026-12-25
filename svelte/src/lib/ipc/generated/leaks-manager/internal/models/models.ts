@@ -41,6 +41,27 @@ export interface AppleAccount {
 }
 
 /**
+ * AppleKeyResult is the state of a sign-in after asking for the security key.
+ */
+export interface AppleKeyResult {
+    /**
+     * signed in
+     */
+    "done": boolean;
+
+    /**
+     * Ask for the PIN of the key and try again.
+     */
+    "needsPin": boolean;
+    "wrongPin": boolean;
+
+    /**
+     * how many are left if WrongPIN, or 0 if unknown
+     */
+    "pinTries": number;
+}
+
+/**
  * AppleMusicMethod is how songs get into Apple Music.
  */
 export enum AppleMusicMethod {
@@ -65,9 +86,19 @@ export enum AppleMusicMethod {
  */
 export interface AppleSignIn {
     /**
-     * null when done; otherwise Apple wants a code
+     * null when done; otherwise Apple wants a second factor
      */
     "loginId": string | null;
+
+    /**
+     * The second factor is a security key, not a code.
+     */
+    "securityKey": boolean;
+
+    /**
+     * why a code is asked for without knowing about security keys
+     */
+    "keyProblem": string | null;
 }
 
 export interface Artist {

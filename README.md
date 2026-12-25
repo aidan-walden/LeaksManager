@@ -57,6 +57,8 @@ Set `LEAKS_MANAGER_DATA_DIR` to use another folder, such as a copy for testing.
 
 If you sign in to upload to Apple Music, the folder also holds `apple-account/`. It isn't encrypted and gives access to your account, so leave it out when you share a library.
 
+The sign-in accepts two-factor codes and, experimentally, the security keys of your Apple account. On Linux, a security key needs a udev rule that lets your user open it. systemd has one, and so does the `libfido2` package of most distributions.
+
 Songs are saved in `uploads/songs/` and artwork in `uploads/artwork/`. The app creates both.
 
 ## Metadata Workflow
@@ -78,10 +80,12 @@ Tags can be written to MP3, M4A, FLAC, and OGG files.
 │   ├── app/                   # window, methods the renderer calls, file routes
 │   ├── applemusic/            # Apple Music sync
 │   ├── db/                    # SQLite connection and migrations
+│   ├── grandslam/             # the part of the Apple sign-in that accepts security keys
 │   ├── icloud/                # Apple sign-in and iCloud Music Library uploads
 │   ├── library/               # CRUD, import workflow, tag write-back, settings
 │   ├── metadata/              # reading and writing audio tags
 │   ├── models/                # types shared with the renderer
+│   ├── securitykey/           # FIDO2 keys: USB, or the dialog of Windows
 │   └── storage/               # data folder and upload path guards
 ├── build/                     # packaging for each platform
 └── svelte/                    # SvelteKit renderer

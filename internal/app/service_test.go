@@ -37,7 +37,7 @@ func TestServiceExposesOnlyTheRendererAPI(t *testing.T) {
 		"ShowInFileExplorer", "SignInToApple", "SignOutOfApple", "SubmitAppleCode",
 		"SyncSongsToAppleMusic", "UpdateAlbum", "UpdateProducerWithAliases",
 		"UpdateSettings", "UpdateSong", "UploadAlbumArt", "UploadAndExtractMetadata",
-		"WriteAlbumMetadata", "WriteProducerMetadata", "WriteSongMetadata",
+		"UseAppleSecurityKey", "WriteAlbumMetadata", "WriteProducerMetadata", "WriteSongMetadata",
 	}
 	var got []string
 	for method := range reflect.TypeFor[*Service]().Methods() {

@@ -11,6 +11,7 @@ export type {
     AlbumSummary,
     AliasInput,
     AppleAccount,
+    AppleKeyResult,
     AppleSignIn,
     Artist,
     ArtworkData,

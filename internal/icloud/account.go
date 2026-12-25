@@ -36,6 +36,7 @@ type Account struct {
 
 	mu      sync.Mutex
 	manager *amcore.Manager
+	pending *keySignIn
 }
 
 func NewAccount(dir string) *Account { return &Account{dir: dir} }
@@ -71,23 +72,6 @@ func (a *Account) Username() (string, error) {
 	return "", nil
 }
 
-// SignIn returns a login ID if Apple wants a two-factor code, which SubmitCode takes. It
-// returns "" if the user is signed in.
-func (a *Account) SignIn(ctx context.Context, username, password string) (loginID string, err error) {
-	manager, err := a.open()
-	if err != nil {
-		return "", err
-	}
-	result, err := manager.StartLogin(ctx, username, password)
-	if err != nil {
-		return "", friendly(err)
-	}
-	if result.Status == amcore.LoginStatusNeedsTwoStep {
-		return result.LoginID, nil
-	}
-	return "", nil
-}
-
 func (a *Account) SubmitCode(ctx context.Context, loginID, code string) error {
 	manager, err := a.open()
 	if err != nil {
@@ -99,8 +83,12 @@ func (a *Account) SubmitCode(ctx context.Context, loginID, code string) error {
 	return nil
 }
 
-// CancelSignIn forgets a sign-in that is waiting for its code, and the password with it.
+// CancelSignIn stops a sign-in that is waiting for its code or security key, and forgets the
+// password.
 func (a *Account) CancelSignIn(loginID string) error {
+	if a.dropKeySignIn(loginID, context.Canceled) {
+		return nil
+	}
 	manager, err := a.open()
 	if err == nil {
 		manager.CancelLogin(loginID)
@@ -111,6 +99,7 @@ func (a *Account) CancelSignIn(loginID string) error {
 // SignOut deletes the saved session. The SDK keeps the device identity, so that signing in
 // again doesn't register another device with Apple.
 func (a *Account) SignOut() error {
+	a.dropKeySignIn("", context.Canceled)
 	manager, err := a.open()
 	if err != nil {
 		return err
@@ -149,6 +138,7 @@ func (a *Account) OpenLibrary(ctx context.Context) (*Library, error) {
 }
 
 func (a *Account) Close() error {
+	a.dropKeySignIn("", context.Canceled)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.manager == nil {
