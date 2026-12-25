@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"sync"
@@ -747,15 +748,20 @@ func TestArtworkDoesNotPileUpInMemory(t *testing.T) {
 				peak <- highest
 				return
 			case <-time.After(2 * time.Millisecond):
-				var m runtime.MemStats
-				runtime.ReadMemStats(&m)
-				highest = max(highest, m.HeapInuse)
+				// The live heap is what the last collection kept. The rest is garbage, and
+				// how much of that there is depends on how busy the machine is.
+				runtime.GC()
+				live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+				metrics.Read(live)
+				highest = max(highest, live[0].Value.Uint64())
 			}
 		}
 	}()
 	id := e.addRows("Nova Quill", rows.String())
 	close(stop)
-	if highest := <-peak; highest > count*size*3/4 {
+	highest := <-peak
+	t.Logf("held at most %d MB", highest>>20)
+	if highest > count*size*3/4 {
 		t.Errorf("the heap grew to %d MB for %d MB of images", highest>>20, count*size>>20)
 	}
 	view, err := e.Tab(e.ctx, id, "111")
