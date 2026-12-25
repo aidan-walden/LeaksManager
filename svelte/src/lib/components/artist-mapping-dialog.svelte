@@ -13,6 +13,7 @@
 		open = $bindable(),
 		unmappedArtists,
 		existingArtists,
+		cancelLabel = 'Cancel',
 		onResolve,
 		onCancel
 	}: {
@@ -20,6 +21,8 @@
 		unmappedArtists: string[];
 		existingArtists: Artist[];
 		onResolve: (mapping: Record<string, ArtistMappingValue>) => void;
+		cancelLabel?: string;
+		// Called however the dialog is closed without an answer, such as with Escape.
 		onCancel: () => void;
 	} = $props();
 
@@ -40,10 +43,17 @@
 	});
 </script>
 
-<AlertDialog.Root bind:open>
+<AlertDialog.Root
+	bind:open={
+		() => open,
+		(isOpen) => {
+			if (!isOpen) handleCancel();
+		}
+	}
+>
 	<AlertDialog.Portal>
 		<AlertDialog.Overlay />
-		<AlertDialog.Content class="max-w-2xl max-h-[80vh] overflow-y-auto">
+		<AlertDialog.Content class="max-h-[80vh] max-w-2xl overflow-y-auto">
 			<AlertDialog.Header>
 				<AlertDialog.Title>Map Artists</AlertDialog.Title>
 				<AlertDialog.Description>
@@ -60,7 +70,7 @@
 						</Label>
 						<select
 							id={`artist-${artistName}`}
-							class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+							class="h-10 w-full rounded-md border border-input bg-background px-3 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
 							bind:value={selection[artistName]}
 						>
 							<option value="CREATE_NEW">Create new artist: {artistName}</option>
@@ -75,7 +85,7 @@
 			</div>
 
 			<AlertDialog.Footer class="flex gap-2">
-				<Button variant="outline" onclick={handleCancel}>Cancel</Button>
+				<Button variant="outline" onclick={handleCancel}>{cancelLabel}</Button>
 				<Button onclick={handleSubmit}>OK</Button>
 			</AlertDialog.Footer>
 		</AlertDialog.Content>

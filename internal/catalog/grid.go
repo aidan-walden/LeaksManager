@@ -18,7 +18,10 @@ import (
 const (
 	maxColumns = 200
 	maxRows    = 50_000
+	maxCells   = 1_500_000 // about 100 MB; a tab with 3,000 songs has 50,000
 )
+
+var errTooLarge = errors.New("the sheet is too large")
 
 // cell is one cell of a sheet. A merged cell only has content in its top left corner.
 type cell struct {
@@ -28,13 +31,15 @@ type cell struct {
 }
 
 // readGrid places the cells of every table on the page in rows and columns, in order.
-// Google splits a long sheet over several tables.
+// Google splits a long sheet over several tables. Rows end at their last cell with content,
+// so they have different lengths.
 func readGrid(r io.Reader) ([][]cell, error) {
 	var (
 		grid   [][]cell
 		row    []cell
 		inRow  bool
 		column int
+		cells  int
 		// spans counts the rows that a merged cell above still covers, by column.
 		spans = make([]int, maxColumns)
 		skip  atom.Atom // inside a script or style
@@ -58,10 +63,10 @@ func readGrid(r io.Reader) ([][]cell, error) {
 			if column+i >= maxColumns {
 				break
 			}
-			for len(row) <= column+i {
-				row = append(row, cell{})
-			}
-			if i == 0 {
+			if i == 0 && !current.isEmpty() {
+				for len(row) <= column {
+					row = append(row, cell{})
+				}
 				row[column] = *current
 			}
 			spans[column+i] = rowspan // the end of this row takes one off
@@ -77,7 +82,8 @@ func readGrid(r io.Reader) ([][]cell, error) {
 		for i := range spans {
 			spans[i] = max(spans[i]-1, 0)
 		}
-		grid, row, inRow = append(grid, row), nil, false
+		cells += len(row)
+		grid, row, inRow = append(grid, slices.Clone(row)), row[:0], false
 	}
 
 	z := html.NewTokenizer(r)
@@ -90,8 +96,8 @@ func readGrid(r io.Reader) ([][]cell, error) {
 			endRow()
 			return grid, nil
 		}
-		if len(grid) > maxRows {
-			return nil, errors.New("the sheet has too many rows")
+		if len(grid) > maxRows || cells > maxCells {
+			return nil, errTooLarge
 		}
 		if kind == html.TextToken {
 			if current != nil && skip == 0 {
@@ -143,6 +149,8 @@ func readGrid(r io.Reader) ([][]cell, error) {
 		}
 	}
 }
+
+func (c *cell) isEmpty() bool { return c.text == "" && c.image == "" && len(c.links) == 0 }
 
 func attr(token html.Token, name string) string {
 	for _, a := range token.Attr {

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -196,11 +198,13 @@ func (e *env) start(sourceID int64, keys ...string) models.CatalogDownloadStart 
 	return must(e.t, result, err)
 }
 
+func (e *env) list() []models.CatalogDownload { return e.Downloads().Downloads }
+
 // wait returns the downloads once each is finished or waits for the user.
 func (e *env) wait() []models.CatalogDownload {
 	e.t.Helper()
 	for e.ctx.Err() == nil {
-		list := e.Downloads()
+		list := e.list()
 		if !slices.ContainsFunc(list, func(d models.CatalogDownload) bool {
 			return isActive(d.Status) && d.Status != models.DownloadNeedsArtists
 		}) {
@@ -236,10 +240,34 @@ func (e *env) librarySong(id int64) models.SongReadable {
 	return *must(e.t, song, err)
 }
 
-func (e *env) mapAlbum(sourceID int64, key string, localID *int64) int64 {
+func (e *env) mapAlbum(sourceID int64, key string, localID *int64) {
 	e.t.Helper()
-	id, err := e.MapAlbum(e.ctx, sourceID, "111", key, localID)
-	return must(e.t, id, err)
+	if err := e.ChooseAlbum(e.ctx, sourceID, "111", key, localID); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) albumView(sourceID int64, key string) models.CatalogAlbum {
+	e.t.Helper()
+	view, err := e.Tab(e.ctx, sourceID, "111")
+	must(e.t, view, err)
+	i := slices.IndexFunc(view.Albums, func(a models.CatalogAlbum) bool { return a.Key == key })
+	return view.Albums[i]
+}
+
+func (e *env) count(table string) int {
+	e.t.Helper()
+	var n int
+	err := e.db.QueryRowContext(e.ctx, `SELECT COUNT(*) FROM `+table).Scan(&n)
+	return must(e.t, n, err)
+}
+
+// hold puts a file on the first host that only arrives once the returned function is called.
+func (e *env) hold(n int, data []byte) (release func()) {
+	wait := make(chan struct{})
+	e.web.set(strings.Replace(link(n), "https://pillows.su/f/", "https://api.pillows.su/api/download/", 1),
+		reply{status: 200, body: data, filename: "a.mp3", wait: wait})
+	return func() { close(wait) }
 }
 
 func (e *env) files(category storage.Category) []string {
@@ -359,14 +387,16 @@ func TestUnknownArtistsGoThroughMapping(t *testing.T) {
 	done := e.wait()[0]
 	equal(t, "status", done.Status, models.DownloadDone)
 	song := e.librarySong(*done.SongID)
-	equal(t, "artists", artistNames(song), []string{"Known", "New One"})
+	equal(t, "artists, with the guests that the sheet lists", artistNames(song), []string{"Known", "New One", "Sol Reyes", "Ines K"})
 	equal(t, "producers", producerNames(song), []string{"Mira Voss", "Tam"})
 
-	// Refusing the mapping deletes the file.
+	// An answer that lacks a name changes nothing, and cancelling deletes the file.
 	e.exec(`DELETE FROM artists WHERE name = 'New One'`)
 	e.start(id, songs[2].Key)
 	e.wait()
 	e.ResolveArtists(nil)
+	equal(t, "status", e.wait()[1].Status, models.DownloadNeedsArtists)
+	e.Cancel(nil)
 	equal(t, "status", e.wait()[1].Status, models.DownloadCancelled)
 	equal(t, "files", len(e.files(storage.Songs)), 1)
 }
@@ -394,11 +424,12 @@ func TestAlbumIsAskedForOnce(t *testing.T) {
 	result := e.start(id)
 	equal(t, "unmapped", names(result.UnmappedAlbums, func(a models.CatalogAlbum) string { return a.Key }),
 		[]string{"glassharborv1", "supertidal"})
-	equal(t, "started", []int{result.Started, len(e.Downloads())}, []int{0, 0})
+	equal(t, "started", []int{result.Started, len(e.list())}, []int{0, 0})
 
-	created := e.mapAlbum(id, "glassharborv1", nil)
-	view, err := e.Tab(e.ctx, id, "111")
-	equal(t, "mapping", *must(t, view, err).Albums[0].LocalAlbumID, created)
+	e.mapAlbum(id, "glassharborv1", nil)
+	equal(t, "unmapped", len(e.start(id).UnmappedAlbums), 1)
+	e.fetch(id, e.songs(id)[0].Key)
+	created := *e.albumView(id, "glassharborv1").LocalAlbumID
 	album := e.localAlbum(created)
 	equal(t, "created album", []any{album.Name, *album.Year, names(album.Artists, func(a models.Artist) string { return a.Name })},
 		[]any{"Glass Harbor [V1]", 2016, []string{"Nova Quill", "Rook Alder"}})
@@ -408,7 +439,7 @@ func TestAlbumIsAskedForOnce(t *testing.T) {
 
 	// Several catalog albums can go to one local album.
 	e.mapAlbum(id, "supertidal", &created)
-	equal(t, "started", e.start(id).Started, 5)
+	equal(t, "started", e.start(id).Started, 4)
 	for _, d := range e.wait() {
 		if d.Status != models.DownloadDone {
 			t.Fatalf("%+v", d)
@@ -426,9 +457,9 @@ func TestAlbumIsAskedForOnce(t *testing.T) {
 	count, err := e.lib.GetSongsCount(e.ctx)
 	equal(t, "songs after removing the sheet", must(t, count, err), 5)
 	id = e.add("Nova Quill")
-	view, err = e.Tab(e.ctx, id, "111")
-	equal(t, "mapping", *must(t, view, err).Albums[0].LocalAlbumID, created)
-	equal(t, "in library", view.Albums[0].InLibraryCount, 4)
+	view := e.albumView(id, "glassharborv1")
+	equal(t, "mapping", *view.LocalAlbumID, created)
+	equal(t, "in library", view.InLibraryCount, 4)
 }
 
 func (e *env) localAlbum(id int64) models.AlbumSummary {
@@ -468,49 +499,284 @@ func TestSongsInheritAnExistingAlbum(t *testing.T) {
 	equal(t, "file's album", *must(t, tags, err).Album, "Harbor")
 
 	// Changing the choice affects the next download only.
-	other := e.mapAlbum(id, "glassharborv1", nil)
+	e.mapAlbum(id, "glassharborv1", nil)
 	e.host(4, "b.mp3", testdata(t, "clip.mp3"))
-	equal(t, "new album", *e.fetch(id, e.songs(id)[2].Key).AlbumID, other)
+	other := e.fetch(id, e.songs(id)[2].Key)
+	equal(t, "new album", []any{other.Album.Name, *other.AlbumID == album.ID}, []any{"Glass Harbor [V1]", false})
 	equal(t, "old song's album", *e.librarySong(song.ID).AlbumID, album.ID)
+}
+
+func (e *env) createAlbum(name string, year int) int64 {
+	e.t.Helper()
+	artist, err := e.lib.CreateArtist(e.ctx, models.CreateArtistInput{Name: "Artist of " + name})
+	must(e.t, artist, err)
+	album, err := e.lib.CreateAlbum(e.ctx, models.CreateAlbumInput{Name: name, ArtistIDs: []int64{artist.ID}, Year: &year})
+	return must(e.t, album, err).ID
+}
+
+func (e *env) deleteAlbum(id int64) {
+	e.t.Helper()
+	result, err := e.lib.DeleteAlbum(e.ctx, id)
+	must(e.t, result, err)
 }
 
 func TestDeletedAlbumIsAskedForAgain(t *testing.T) {
 	e := newEnv(t)
 	id := e.add("Nova Quill")
-	local := e.mapAlbum(id, "glassharborv1", nil)
-	deleted, err := e.lib.DeleteAlbum(e.ctx, local)
-	must(t, deleted, err)
+	local := e.createAlbum("Mine", 2001)
+	e.mapAlbum(id, "glassharborv1", &local)
+	e.deleteAlbum(local)
 	key := e.songs(id)[0].Key
 	equal(t, "unmapped", len(e.start(id, key).UnmappedAlbums), 1)
 
 	// The same while the download is on its way.
-	local = e.mapAlbum(id, "glassharborv1", nil)
-	release := make(chan struct{})
-	e.web.set(strings.Replace(link(1), "https://pillows.su/f/", "https://api.pillows.su/api/download/", 1),
-		reply{status: 200, body: testdata(t, "clip.mp3"), filename: "a.mp3", wait: release})
+	local = e.createAlbum("Mine too", 2001)
+	e.mapAlbum(id, "glassharborv1", &local)
+	release := e.hold(1, testdata(t, "clip.mp3"))
 	e.start(id, key)
-	deleted, err = e.lib.DeleteAlbum(e.ctx, local)
-	must(t, deleted, err)
-	close(release)
+	e.deleteAlbum(local)
+	release()
 	d := e.wait()[0]
 	equal(t, "status", []any{d.Status, *d.Error}, []any{models.DownloadFailed, library.ErrAlbumGone.Error()})
 	equal(t, "files", e.files(storage.Songs), []string{})
 	equal(t, "unmapped", len(e.start(id, key).UnmappedAlbums), 1)
 
-	if _, err := e.MapAlbum(e.ctx, id, "111", "glassharborv1", &local); err == nil {
+	if err := e.ChooseAlbum(e.ctx, id, "111", "glassharborv1", &local); err == nil {
 		t.Error("mapped to an album that is gone")
 	}
 }
 
-func TestCreatingAnAlbumNeedsAnArtist(t *testing.T) {
+func TestNewAlbumIsCreatedByTheFirstSuccessfulDownload(t *testing.T) {
+	e := newEnv(t)
+	id := e.add("Nova Quill")
+	e.mapAlbum(id, "glassharborv1", nil)
+	e.mapAlbum(id, "glassharborv1", nil) // confirmed twice
+	songs := e.songs(id)
+	empty := func(when string) {
+		t.Helper()
+		view := e.albumView(id, "glassharborv1")
+		equal(t, when, []any{e.count("albums"), e.count("artists"), len(e.files(storage.Artwork)), view.CreatesAlbum, view.LocalAlbumID},
+			[]any{0, 0, 0, true, (*int64)(nil)})
+	}
+	empty("after choosing")
+	e.start(id, songs[0].Key) // its links are dead
+	equal(t, "status", e.wait()[0].Status, models.DownloadFailed)
+	empty("after a failed download")
+	e.hold(1, nil)
+	e.start(id, songs[0].Key)
+	e.Cancel(nil)
+	e.wait()
+	empty("after a cancelled download")
+
+	// Songs that finish at the same time share the album.
+	for _, n := range []int{2, 4, 5} {
+		e.host(n, "a.mp3", testdata(t, "clip.mp3"))
+	}
+	e.host(1, "a.mp3", testdata(t, "clip.mp3"))
+	e.start(id, songs[0].Key, songs[1].Key, songs[2].Key, songs[3].Key)
+	for _, d := range e.wait() {
+		equal(t, d.Title, d.Status, models.DownloadDone)
+	}
+	view := e.albumView(id, "glassharborv1")
+	equal(t, "albums", []any{e.count("albums"), e.count("catalog_new_albums"), view.InLibraryCount, view.CreatesAlbum}, []any{1, 0, 4, false})
+
+	// Choosing a new album again later does make another one.
+	e.mapAlbum(id, "glassharborv1", nil)
+	song, err := e.lib.GetSongReadable(e.ctx, *e.songs(id)[0].LibrarySongID)
+	must(t, song, err)
+	if err := e.lib.DeleteSong(e.ctx, song.ID); err != nil {
+		t.Fatal(err)
+	}
+	again := e.fetch(id, songs[0].Key)
+	equal(t, "another album", []any{e.count("albums"), *again.AlbumID == *song.AlbumID}, []any{2, false})
+}
+
+func TestAlbumIsLookedUpAgainAfterWaitingForArtists(t *testing.T) {
+	e := newEnv(t)
+	id := e.add("")
+	first, second := e.createAlbum("First", 2001), e.createAlbum("Second", 2002)
+	artists := e.count("artists")
+	e.host(1, "a.mp3", tagged(t, metadata.Tags{Artist: "Stranger"}))
+	key := e.songs(id)[0].Key
+	mapping := map[string]*int64{"Stranger": nil}
+
+	// Its album goes away while it waits.
+	e.mapAlbum(id, "glassharborv1", &first)
+	e.start(id, key)
+	equal(t, "status", e.wait()[0].Status, models.DownloadNeedsArtists)
+	e.deleteAlbum(first)
+	e.ResolveArtists(mapping)
+	d := e.wait()[0]
+	equal(t, "status", []any{d.Status, *d.Error}, []any{models.DownloadFailed, library.ErrAlbumGone.Error()})
+	equal(t, "nothing was created", []int{e.count("artists"), e.count("producers"), e.count("songs"), len(e.files(storage.Songs))},
+		[]int{artists, 0, 0, 0})
+
+	// The user chooses another album while it waits.
+	first = e.createAlbum("First again", 2001)
+	e.mapAlbum(id, "glassharborv1", &first)
+	e.start(id, key)
+	e.wait()
+	e.mapAlbum(id, "glassharborv1", &second)
+	e.ResolveArtists(mapping)
+	song := e.librarySong(*e.wait()[0].SongID)
+	equal(t, "album and year", []any{*song.AlbumID, *song.Year}, []any{second, 2002})
+}
+
+func TestNewAlbumNeedsAnArtist(t *testing.T) {
 	e := newEnv(t)
 	id := e.add("")
 	e.exec(`UPDATE catalog_tabs SET data = REPLACE(data, '"with":["Rook Alder"],', '') WHERE gid = '111'`)
-	if _, err := e.MapAlbum(e.ctx, id, "111", "glassharborv1", nil); err == nil || !strings.Contains(err.Error(), "artist") {
+	if err := e.ChooseAlbum(e.ctx, id, "111", "glassharborv1", nil); !errors.Is(err, library.ErrNoAlbumArtist) {
 		t.Errorf("err = %v", err)
 	}
-	equal(t, "copied artwork", e.files(storage.Artwork), []string{})
+	equal(t, "choices", e.count("catalog_new_albums"), 0)
 }
+
+// addRows adds a sheet whose only tab has these rows.
+func (e *env) addRows(mainArtist string, rows ...string) int64 {
+	e.t.Helper()
+	e.web.set(sheetsRoot+sheetID+"/htmlview/sheet?gid=111",
+		reply{status: 200, body: []byte("<table>" + strings.Join(rows, "") + "</table>")})
+	return e.add(mainArtist)
+}
+
+func TestUnknownLeadArtistIsAskedForAndGuestsAreKept(t *testing.T) {
+	e := newEnv(t)
+	id := e.addRows("Nova Quill", row("Era", "Name", "Length", "Quality", "Links"),
+		row("Harbor", "??? - Foo (feat. Bex)", "1:00", "CDQ", link(1)))
+	song := e.songs(id)[0]
+	equal(t, "artists", []any{song.Artists, song.Features}, []any{[]string{}, []string{"Bex"}})
+	equal(t, "search by guest", len(must(t, e.search(id, "bex"), nil).Songs), 1)
+	e.mapAlbum(id, "harbor", nil)
+
+	e.host(1, "a.mp3", tagged(t, metadata.Tags{Artist: "Stranger & bex"}))
+	e.start(id, song.Key)
+	equal(t, "asks for", e.wait()[0].UnmappedArtists, []string{"Stranger"})
+	e.ResolveArtists(map[string]*int64{"Stranger": nil})
+	first := e.librarySong(*e.wait()[0].SongID)
+	equal(t, "artists", artistNames(first), []string{"Stranger", "Bex"})
+
+	// A file without tags gets its album's artist, as in any import, and never Bex alone.
+	if err := e.lib.DeleteSong(e.ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.host(1, "a.mp3", testdata(t, "clip.mp3"))
+	equal(t, "artists", artistNames(e.fetch(id, song.Key)), []string{"Nova Quill", "Bex"})
+}
+
+func (e *env) search(sourceID int64, words string) models.CatalogSongPage {
+	e.t.Helper()
+	q := e.query(sourceID)
+	q.Search = words
+	page, err := e.Songs(e.ctx, q, 100, 0)
+	return must(e.t, page, err)
+}
+
+func TestFileThatIsListedTwiceIsImportedOnce(t *testing.T) {
+	e := newEnv(t)
+	id := e.addRows("Nova Quill", row("Era", "Name", "Length", "Quality", "Links"),
+		row("Harbor", "Foo", "1:00", "CDQ", link(1)+" "+link(2)),
+		row("Harbor", "Foo (Alt)", "1:00", "CDQ", link(2)),
+		row("Harbor", "Bar", "1:00", "CDQ", link(3)))
+	e.mapAlbum(id, "harbor", nil)
+	songs := e.songs(id)
+	equal(t, "rows", len(songs), 3)
+	release := e.hold(1, testdata(t, "clip.mp3"))
+	e.host(2, "a.mp3", testdata(t, "clip.mp3"))
+	e.host(3, "a.mp3", testdata(t, "clip.mp3"))
+	equal(t, "started", e.start(id).Started, 2)
+	equal(t, "started while the other row downloads", e.start(id, songs[1].Key).Started, 0)
+	release()
+	e.wait()
+	equal(t, "songs", e.count("songs"), 2)
+	songs = e.songs(id)
+	if songs[0].LibrarySongID == nil || songs[1].LibrarySongID == nil || *songs[0].LibrarySongID != *songs[1].LibrarySongID {
+		t.Errorf("in library: %v, %v", songs[0].LibrarySongID, songs[1].LibrarySongID)
+	}
+	equal(t, "nothing left to download", e.start(id).Started, 0)
+}
+
+func TestDownloadRevisionsGrow(t *testing.T) {
+	e := newEnv(t)
+	reports := make(chan []models.CatalogDownload, 100)
+	e.downloads.report = func(list []models.CatalogDownload) { reports <- list }
+	id := e.add("Nova Quill")
+	e.mapAlbum(id, "glassharborv1", nil)
+	e.host(1, "a.mp3", testdata(t, "clip.mp3"))
+	e.start(id, e.songs(id)[0].Key)
+	started := e.Downloads()
+	e.wait()
+	done := e.Downloads()
+	if started.Revision == 0 || done.Revision <= started.Revision || done.Downloads[0].Revision != done.Revision {
+		t.Errorf("revisions: %d, then %d with a download at %d", started.Revision, done.Revision, done.Downloads[0].Revision)
+	}
+	var last models.CatalogDownload
+	for last.Status != models.DownloadDone {
+		select {
+		case list := <-reports:
+			last = list[0]
+		case <-e.ctx.Done():
+			t.Fatal("the end was not reported")
+		}
+	}
+	equal(t, "reported revision", last.Revision, done.Revision)
+	e.ClearFinished()
+	if cleared := e.Downloads(); cleared.Revision <= done.Revision {
+		t.Error("clearing the list is not a new revision")
+	}
+}
+
+func TestArtworkDoesNotPileUpInMemory(t *testing.T) {
+	const count, size = 60, 8 << 20
+	e := newEnv(t)
+	var rows strings.Builder
+	rows.WriteString(row("Era", "Name", "Length", "Quality", "Links"))
+	for i := range count {
+		imageURL := fmt.Sprintf("https://docs.google.com/sheets-images-rt/%d", i)
+		fmt.Fprintf(&rows, `<tr><td>1 Full</td><td>Album %d<img src="%s=w9"></td></tr>`, i, imageURL)
+		rows.WriteString(row(fmt.Sprintf("Album %d", i), "Foo", "1:00", "CDQ", link(i)))
+		// All of them share one large body here, but the app reads a copy of each.
+		e.web.set(imageURL+"=s1200", reply{status: 200, body: bigImage(t, size)})
+	}
+	stop, peak := make(chan struct{}), make(chan uint64)
+	go func() {
+		var highest uint64
+		for {
+			select {
+			case <-stop:
+				peak <- highest
+				return
+			case <-time.After(2 * time.Millisecond):
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				highest = max(highest, m.HeapInuse)
+			}
+		}
+	}()
+	id := e.addRows("Nova Quill", rows.String())
+	close(stop)
+	if highest := <-peak; highest > count*size*3/4 {
+		t.Errorf("the heap grew to %d MB for %d MB of images", highest>>20, count*size>>20)
+	}
+	view, err := e.Tab(e.ctx, id, "111")
+	must(t, view, err)
+	for _, a := range view.Albums {
+		if a.ArtworkPath == nil {
+			t.Fatalf("%s has no artwork", a.Name)
+		}
+	}
+	equal(t, "files, since the images are equal", len(e.files(storage.Catalog)), 1)
+}
+
+var bigImage = func() func(*testing.T, int) []byte {
+	var data []byte
+	return func(t *testing.T, size int) []byte {
+		if data == nil {
+			data = append(testdata(t, "cover.png"), make([]byte, size)...)
+		}
+		return data
+	}
+}()
 
 func TestSuggestAlbum(t *testing.T) {
 	local := []models.AlbumSummary{}
@@ -575,7 +841,7 @@ func TestSecondLinkIsTriedWhenTheFirstFails(t *testing.T) {
 	e.web.set("https://b.imgur.gg/AbCd123-x.flac", reply{status: 200, body: testdata(t, "clip.flac"), filename: "x.mp3"})
 	song := e.fetch(id, key)
 	equal(t, "extension fits the content", filepath.Ext(song.Filepath), ".flac")
-	equal(t, "the retry replaced the failure", len(e.Downloads()), 1)
+	equal(t, "the retry replaced the failure", len(e.list()), 1)
 }
 
 func TestRefusedDownloads(t *testing.T) {
@@ -637,7 +903,7 @@ func TestWAVIsImportedWithACaveat(t *testing.T) {
 	e.host(1, "My Song.wav", wav())
 	song := e.fetch(id, e.songs(id)[0].Key)
 	equal(t, "song", []any{song.Name, *song.Duration, filepath.Ext(song.Filepath)}, []any{"Paper Boats [V2]", 0.5, ".wav"})
-	if note := e.Downloads()[0].Note; note == nil || !strings.Contains(*note, "WAV") {
+	if note := e.list()[0].Note; note == nil || !strings.Contains(*note, "WAV") {
 		t.Errorf("note = %v", note)
 	}
 }
@@ -663,7 +929,7 @@ func TestCancelDeletesPartialFiles(t *testing.T) {
 	}
 	equal(t, "partial files", len(e.files(storage.Catalog)), 1)
 	e.ClearFinished()
-	equal(t, "list", len(e.Downloads()), 0)
+	equal(t, "list", len(e.list()), 0)
 }
 
 func TestStalledDownloadEnds(t *testing.T) {
@@ -820,7 +1086,7 @@ func TestPrivateAddressesAreRefused(t *testing.T) {
 		"127.0.0.1": false, "10.1.2.3": false, "192.168.1.1": false, "172.16.0.1": false, "169.254.169.254": false,
 		"100.100.100.100": false, "0.0.0.0": false, "255.255.255.255": false, "224.0.0.1": false, "198.18.0.1": false,
 		"::1": false, "::": false, "fe80::1": false, "fd00::1": false, "::ffff:127.0.0.1": false, "64:ff9b::7f00:1": false,
-		"2002:7f00:1::": false,
+		"2002:7f00:1::": false, "64:ff9b:1::808:808": false, "::808:808": false, "::7f00:1": false,
 	} {
 		if isPublic(netip.MustParseAddr(address)) != public {
 			t.Errorf("isPublic(%s) = %v", address, !public)

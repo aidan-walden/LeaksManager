@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CatalogDownload, CatalogSong } from '$lib/ipc';
-import { formatAge, plural, progressOf, songState } from './format';
+import { downloadAllLabel, formatAge, plural, progressOf, songState } from './format';
 
 describe('formatAge', () => {
 	it.each([
@@ -32,5 +32,9 @@ it('tells what can be done with a song', () => {
 });
 
 it('pluralises', () => {
+	expect([downloadAllLabel(1), downloadAllLabel(1200)]).toEqual([
+		'Download 1 song',
+		'Download all 1,200 songs'
+	]);
 	expect([plural(1, 'song'), plural(2235, 'song')]).toEqual(['1 song', '2,235 songs']);
 });

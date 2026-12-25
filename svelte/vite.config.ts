@@ -15,6 +15,8 @@ export default defineConfig({
 			allow: [searchForWorkspaceRoot(process.cwd())]
 		}
 	},
+	// Without this, tests get Svelte's server build, which can't mount components.
+	resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
 	test: {
 		environment: 'jsdom',
 		globals: true

@@ -142,9 +142,16 @@ export interface CatalogAlbum {
     "inLibraryCount": number;
 
     /**
-     * LocalAlbumID is where the album's songs go, or null if the user hasn't chosen yet.
+     * LocalAlbumID is where the album's songs go. It is null if the user hasn't chosen yet,
+     * or chose a new album.
      */
     "localAlbumId": number | null;
+
+    /**
+     * CreatesAlbum is true while the chosen new album doesn't exist yet. The first
+     * successful download creates it.
+     */
+    "createsAlbum": boolean;
 
     /**
      * SuggestedAlbumID is the local album with the most similar name, if one is close.
@@ -154,6 +161,12 @@ export interface CatalogAlbum {
 
 export interface CatalogDownload {
     "id": number;
+
+    /**
+     * Revision grows with every change to any download. Reports and calls can arrive out
+     * of order, and the higher revision is the newer one.
+     */
+    "revision": number;
     "sourceId": number;
     "gid": string;
     "songKey": string;
@@ -192,6 +205,14 @@ export interface CatalogDownload {
 export interface CatalogDownloadInput {
     "query": CatalogQuery;
     "songKeys": string[] | null;
+}
+
+/**
+ * CatalogDownloadList is every download, as of a revision.
+ */
+export interface CatalogDownloadList {
+    "revision": number;
+    "downloads": CatalogDownload[] | null;
 }
 
 /**
@@ -291,6 +312,11 @@ export interface CatalogSong {
      * empty when the sheet doesn't know them
      */
     "artists": string[] | null;
+
+    /**
+     * the guests, when Artists is empty
+     */
+    "features": string[] | null;
     "producers": string[] | null;
     "engineers": string[] | null;
     "altTitles": string[] | null;

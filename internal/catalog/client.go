@@ -117,6 +117,8 @@ var reserved = []netip.Prefix{
 	netip.MustParsePrefix("2001::/32"), // Teredo and 6to4 can wrap a private address
 	netip.MustParsePrefix("2002::/16"),
 	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("::/96"),          // IPv4-compatible, long deprecated
+	netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 inside a private network
 }
 
 var nat64 = netip.MustParsePrefix("64:ff9b::/96")

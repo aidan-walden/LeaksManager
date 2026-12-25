@@ -35,6 +35,14 @@ export function CancelCatalogDownloads(ids: number[] | null): $CancellablePromis
 }
 
 /**
+ * ChooseCatalogAlbum sets the local album for a catalog album's songs. Without one it is a
+ * new album, which the first successful download creates.
+ */
+export function ChooseCatalogAlbum(sourceID: number, gid: string, albumKey: string, localAlbumID: number | null): $CancellablePromise<void> {
+    return $Call.ByID(463095723, sourceID, gid, albumKey, localAlbumID);
+}
+
+/**
  * CleanupFiles deletes uploads the user decided not to import and returns how many it deleted.
  */
 export function CleanupFiles(relPaths: string[] | null): $CancellablePromise<number> {
@@ -83,7 +91,7 @@ export function GetAppleAccount(): $CancellablePromise<models$0.AppleAccount> {
     return $Call.ByID(4032720707);
 }
 
-export function GetCatalogDownloads(): $CancellablePromise<models$0.CatalogDownload[] | null> {
+export function GetCatalogDownloads(): $CancellablePromise<models$0.CatalogDownloadList> {
     return $Call.ByID(3111681076);
 }
 
@@ -112,14 +120,6 @@ export function GetSongsReadable(limit: number, offset: number): $CancellablePro
 }
 
 /**
- * MapCatalogAlbum chooses the local album for a catalog album's songs. Without a local
- * album it creates one.
- */
-export function MapCatalogAlbum(sourceID: number, gid: string, albumKey: string, localAlbumID: number | null): $CancellablePromise<number> {
-    return $Call.ByID(1658977004, sourceID, gid, albumKey, localAlbumID);
-}
-
-/**
  * PreviewCatalogSource says what a sheet's link leads to, without adding it.
  */
 export function PreviewCatalogSource(sheetURL: string): $CancellablePromise<models$0.CatalogPreview> {
@@ -138,8 +138,7 @@ export function RemoveCatalogSource(sourceID: number): $CancellablePromise<void>
 }
 
 /**
- * ResolveCatalogArtists answers the downloads that wait for unknown artists. A null mapping
- * cancels them.
+ * ResolveCatalogArtists answers the downloads that wait for unknown artists.
  */
 export function ResolveCatalogArtists(artistMapping: { [_ in string]?: number | null } | null): $CancellablePromise<void> {
     return $Call.ByID(500591989, artistMapping);

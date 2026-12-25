@@ -26,14 +26,16 @@ const (
 
 // downloads runs the download queue. Its state lives only as long as the app.
 type downloads struct {
-	mu      sync.Mutex
-	list    []*download // the oldest first
-	nextID  int64
-	running int
-	closed  bool
-	wg      sync.WaitGroup
-	report  func([]models.CatalogDownload)
-	timer   *time.Timer
+	mu     sync.Mutex
+	list   []*download // the oldest first
+	nextID int64
+	// revision counts the changes to the list and to its downloads.
+	revision int64
+	running  int
+	closed   bool
+	wg       sync.WaitGroup
+	report   func([]models.CatalogDownload)
+	timer    *time.Timer
 }
 
 // download is guarded by downloads.mu, except for the fields that never change.
@@ -43,6 +45,8 @@ type download struct {
 
 	song   song // doesn't change
 	source source
+	// album is what the sheet said about the song's album when the download was queued.
+	album  library.NewCatalogAlbum
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -71,7 +75,8 @@ func isActive(status models.CatalogDownloadStatus) bool {
 
 // change marks a download for the next report. The caller holds d.mu.
 func (d *downloads) change(item *download) {
-	item.changed = true
+	d.revision++
+	item.changed, item.Revision = true, d.revision
 	if d.report != nil && d.timer == nil && !d.closed {
 		d.timer = time.AfterFunc(reportInterval, d.flush)
 	}
@@ -102,14 +107,14 @@ func (d *downloads) set(item *download, update func()) {
 }
 
 // Downloads lists the downloads since the app started.
-func (c *Catalog) Downloads() []models.CatalogDownload {
+func (c *Catalog) Downloads() models.CatalogDownloadList {
 	c.downloads.mu.Lock()
 	defer c.downloads.mu.Unlock()
 	list := make([]models.CatalogDownload, len(c.downloads.list))
 	for i, item := range c.downloads.list {
 		list[i] = item.CatalogDownload
 	}
-	return list
+	return models.CatalogDownloadList{Revision: c.downloads.revision, Downloads: list}
 }
 
 // Start queues songs. If one of their albums isn't mapped to a local album yet, it starts
@@ -136,13 +141,13 @@ func (c *Catalog) Start(ctx context.Context, in models.CatalogDownloadInput) (mo
 		return result, nil
 	}
 
-	mappings, err := c.lib.CatalogAlbumMappings(ctx, s.spreadsheetID)
+	choices, err := c.lib.CatalogAlbumChoices(ctx, s.spreadsheetID)
 	if err != nil {
 		return result, err
 	}
 	unmapped := map[string]bool{}
 	for _, m := range matches {
-		if _, ok := mappings[m.AlbumKey]; !ok && m.AlbumKey != "" {
+		if _, ok := choices[m.AlbumKey]; !ok && m.AlbumKey != "" {
 			unmapped[m.AlbumKey] = true
 		}
 	}
@@ -154,6 +159,10 @@ func (c *Catalog) Start(ctx context.Context, in models.CatalogDownloadInput) (mo
 		result.UnmappedAlbums = slices.DeleteFunc(albums, func(a models.CatalogAlbum) bool { return !unmapped[a.Key] })
 		return result, nil
 	}
+	albums, err := c.newAlbums(ctx, s, t)
+	if err != nil {
+		return result, err
+	}
 
 	d := &c.downloads
 	d.mu.Lock()
@@ -161,19 +170,30 @@ func (c *Catalog) Start(ctx context.Context, in models.CatalogDownloadInput) (mo
 	if d.closed {
 		return result, errors.New("the app is closing")
 	}
+	// A sheet can list the same file twice, so active downloads count by link as well.
+	active := map[string]bool{}
+	activate := func(m song) {
+		active[m.Key] = true
+		for _, link := range m.Links {
+			active[link] = isDownloadable(link)
+		}
+	}
+	for _, item := range d.list {
+		if item.source.spreadsheetID == s.spreadsheetID && isActive(item.Status) {
+			activate(item.song)
+		}
+	}
 	for _, m := range matches {
-		active := slices.ContainsFunc(d.list, func(item *download) bool {
-			return item.source.spreadsheetID == s.spreadsheetID && item.SongKey == m.Key && isActive(item.Status)
-		})
-		if active {
+		if active[m.Key] || slices.ContainsFunc(m.Links, func(link string) bool { return active[link] }) {
 			continue
 		}
+		activate(m)
 		// A retry replaces the failed attempt.
 		d.list = slices.DeleteFunc(d.list, func(item *download) bool {
 			return item.SourceID == s.id && item.SongKey == m.Key && !isActive(item.Status)
 		})
 		d.nextID++
-		item := &download{song: m, source: s, CatalogDownload: models.CatalogDownload{
+		item := &download{song: m, source: s, album: albums[m.AlbumKey], CatalogDownload: models.CatalogDownload{
 			ID: d.nextID, SourceID: s.id, GID: query.GID, SongKey: m.Key, Title: cmp.Or(m.Title, "Unknown title"),
 			Status: models.DownloadQueued, UnmappedArtists: []string{},
 		}}
@@ -281,6 +301,10 @@ func describeFailure(err error) string {
 // fetchSong tries the song's links in order until one gives a usable file, saves that file
 // in uploads/songs and drafts the import.
 func (c *Catalog) fetchSong(item *download) (*stagedDownload, error) {
+	metadata, err := c.sourceMetadata(item)
+	if err != nil {
+		return nil, err
+	}
 	var failures []error
 	for _, link := range item.song.Links {
 		if !isDownloadable(link) {
@@ -294,11 +318,6 @@ func (c *Catalog) fetchSong(item *download) (*stagedDownload, error) {
 			slog.Warn("catalog link", "url", link, "err", err)
 			failures = append(failures, err)
 			continue
-		}
-		metadata, err := c.sourceMetadata(item)
-		if err != nil {
-			storage.CleanupFiles(c.staticPath, []string{relPath})
-			return nil, err
 		}
 		draft, unmapped, err := c.lib.DraftDownload(item.ctx, filename, relPath, metadata)
 		if err != nil {
@@ -346,27 +365,33 @@ func (c *Catalog) fetchFile(item *download, link string) (relPath, filename stri
 	return relPath, filename, format, err
 }
 
-// sourceMetadata collects what the sheet says about a song. The local album is looked up
-// now and not when the download was queued, because the user can change it in between.
+// sourceMetadata collects what the sheet says about a song.
 func (c *Catalog) sourceMetadata(item *download) (library.SourceMetadata, error) {
 	s := item.song
 	source, err := c.source(item.ctx, item.source.id)
 	if err != nil {
 		return library.SourceMetadata{}, err
 	}
-	metadata := library.SourceMetadata{Title: s.Title, Artists: s.artists(source.mainArtist), Producers: s.Producers, Year: s.Year}
-	if s.AlbumKey != "" {
-		mappings, err := c.lib.CatalogAlbumMappings(item.ctx, source.spreadsheetID)
-		if err != nil {
-			return metadata, err
-		}
-		id, ok := mappings[s.AlbumKey]
-		if !ok {
-			return metadata, library.ErrAlbumGone
-		}
-		metadata.AlbumID = &id
+	return library.SourceMetadata{Title: s.Title, Artists: s.artists(source.mainArtist), Features: s.Features,
+		Producers: s.Producers, Year: s.Year, AlbumKey: s.AlbumKey, NewAlbum: c.newAlbum(item)}, nil
+}
+
+// newAlbum describes the local album to create for a download. The sheet can be refreshed
+// and its main artist changed in the meantime, so it prefers what is stored now.
+func (c *Catalog) newAlbum(item *download) library.NewCatalogAlbum {
+	source, err := c.source(item.ctx, item.source.id)
+	if err != nil {
+		return item.album
 	}
-	return metadata, nil
+	t, err := c.loadTab(item.ctx, source.id, item.GID)
+	if err != nil || t == nil {
+		return item.album
+	}
+	albums, err := c.newAlbums(item.ctx, source, t)
+	if album, ok := albums[item.song.AlbumKey]; ok && err == nil {
+		return album
+	}
+	return item.album
 }
 
 func (c *Catalog) importSong(item *download, staged *stagedDownload, artistMapping map[string]*int64) (models.Song, string, error) {
@@ -375,6 +400,7 @@ func (c *Catalog) importSong(item *download, staged *stagedDownload, artistMappi
 		return models.Song{}, "", err
 	}
 	c.downloads.set(item, func() { item.Status = models.DownloadImporting })
+	staged.metadata.NewAlbum = c.newAlbum(item) // it may have waited for the user for long
 	// From here on a cancellation comes too late.
 	song, tagError, err := c.lib.ImportDownload(context.WithoutCancel(item.ctx), staged.draft, staged.metadata, artistMapping,
 		library.CatalogOrigin{SpreadsheetID: item.source.spreadsheetID, SongKey: item.SongKey, URL: staged.url})
@@ -401,8 +427,8 @@ func formatName(f audioFormat) string {
 }
 
 // ResolveArtists continues the downloads that wait for unknown artists. The mapping has an
-// existing artist's ID for each name, or null to create the artist. A nil mapping cancels
-// those downloads instead.
+// existing artist's ID for each name, or null to create the artist. Downloads with a name
+// that it lacks go on waiting.
 func (c *Catalog) ResolveArtists(artistMapping map[string]*int64) {
 	d := &c.downloads
 	d.mu.Lock()
@@ -412,10 +438,6 @@ func (c *Catalog) ResolveArtists(artistMapping map[string]*int64) {
 	}
 	for _, item := range d.list {
 		if item.Status != models.DownloadNeedsArtists {
-			continue
-		}
-		if artistMapping == nil {
-			c.dropStaged(item)
 			continue
 		}
 		if slices.ContainsFunc(item.UnmappedArtists, func(name string) bool { _, ok := artistMapping[name]; return !ok }) {
@@ -471,6 +493,7 @@ func (c *Catalog) ClearFinished() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.list = slices.DeleteFunc(d.list, func(item *download) bool { return !isActive(item.Status) })
+	d.revision++
 }
 
 func (c *Catalog) stopDownloads() {

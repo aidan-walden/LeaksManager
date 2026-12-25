@@ -20,6 +20,7 @@ export type Artist = Result<Models.Artist>;
 export type BatchResult = Result<Models.BatchResult>;
 export type CatalogAlbum = Result<Models.CatalogAlbum>;
 export type CatalogDownload = Result<Models.CatalogDownload>;
+export type CatalogDownloadList = Result<Models.CatalogDownloadList>;
 export type CatalogPreview = Result<Models.CatalogPreview>;
 export type CatalogProblem = Result<Models.CatalogProblem>;
 export type CatalogQuery = Result<Models.CatalogQuery>;

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // workbook is what the overview page says about a sheet.
@@ -92,7 +93,7 @@ type tab struct {
 }
 
 // parserVersion marks stored tabs. An older one is still shown, until the next refresh.
-const parserVersion = 1
+const parserVersion = 2
 
 type album struct {
 	Key           string   `json:"key"`
@@ -138,10 +139,10 @@ func (s song) artists(mainArtist string) []string {
 	artists := s.Leads
 	if len(artists) == 0 && !s.LeadUnknown {
 		artists = splitNames(mainArtist)
-		if len(artists) == 0 {
-			// Only the guests are known, and they alone would credit the song wrongly.
-			return nil
-		}
+	}
+	if len(artists) == 0 {
+		// At most the guests are known, and they alone would credit the song wrongly.
+		return nil
 	}
 	return appendNames(slices.Clone(artists), s.Features)
 }
@@ -393,7 +394,7 @@ func albumNameOf(row []cell, cols columns) string {
 var timelinePattern = regexp.MustCompile(`^\([^)]*(?:\d{4}|\d+/\d+/\d+|\?\?)[^)]*\)\s*\(`)
 
 func parseAlbumRow(row []cell, cols columns) album {
-	text := albumNameOf(row, cols)
+	text := clip(albumNameOf(row, cols))
 	var a album
 	if m := labelPattern.FindStringSubmatch(text); m != nil {
 		a.Year, _ = strconv.Atoi(m[1])
@@ -480,7 +481,7 @@ func (p *rowParser) addAlbum(a album) int {
 // albumFor finds the album that a song's album cell names. A name with no header gets an
 // album of its own, because many tabs only have the column.
 func (p *rowParser) albumFor(name string) string {
-	name, _ = cutMarkers(firstLine(name))
+	name, _ = cutMarkers(firstLine(clip(name)))
 	if isUnknown(name) {
 		if p.current >= 0 && name == "" {
 			return p.tab.Albums[p.current].Key
@@ -503,11 +504,11 @@ func (p *rowParser) albumFor(name string) string {
 
 func (p *rowParser) addSong(row []cell) {
 	text := func(col int) string { return p.cols.text(row, col) }
-	name := parseSongName(text(p.cols.name))
+	name := parseSongName(text(p.cols.name), text(p.cols.artist))
 	s := song{
 		Title:        name.title,
 		Leads:        name.leads,
-		LeadUnknown:  name.leadGiven && len(name.leads) == 0,
+		LeadUnknown:  name.leadUnknown,
 		Features:     appendNames(name.features, splitNames(text(p.cols.features))),
 		Producers:    appendNames(name.producers, splitNames(text(p.cols.producers))),
 		Engineers:    name.engineers,
@@ -522,9 +523,6 @@ func (p *rowParser) addSong(row []cell) {
 		Type:         known(text(p.cols.kind)),
 		Availability: known(text(p.cols.availability)),
 		Quality:      known(text(p.cols.quality)),
-	}
-	if listed := splitNames(text(p.cols.artist)); len(s.Leads) == 0 && len(listed) > 0 {
-		s.Leads, s.LeadUnknown = listed, false
 	}
 	// The year a song came out, or else when it was recorded. When it leaked says nothing
 	// about the song.
@@ -593,6 +591,12 @@ func (p *rowParser) dedupeKeys() {
 // isTypo reports whether two keys differ by one or two letters. Digits must match, since
 // they tell a sequel or a version from the original.
 func isTypo(a, b string) bool {
+	// Comparing takes the product of the lengths, and a hostile sheet has long names.
+	const maxLength, maxEdits = 64, 2
+	lengthA, lengthB := utf8.RuneCountInString(a), utf8.RuneCountInString(b)
+	if max(lengthA, lengthB) > maxLength || max(lengthA, lengthB)-min(lengthA, lengthB) > maxEdits {
+		return false
+	}
 	digits := func(s string) string {
 		return strings.Map(func(r rune) rune {
 			if r >= '0' && r <= '9' {
@@ -601,7 +605,7 @@ func isTypo(a, b string) bool {
 			return -1
 		}, s)
 	}
-	return min(len(a), len(b)) >= 6 && digits(a) == digits(b) && editDistance([]rune(a), []rune(b)) <= 2
+	return min(len(a), len(b)) >= 6 && digits(a) == digits(b) && editDistance([]rune(a), []rune(b)) <= maxEdits
 }
 
 func editDistance(a, b []rune) int {

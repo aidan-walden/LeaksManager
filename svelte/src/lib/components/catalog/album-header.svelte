@@ -63,6 +63,12 @@
 					Songs go to <span class="font-medium">{localAlbum.name}</span>
 				</span>
 				<Button variant="outline" size="sm" onclick={onChangeAlbum}>Change</Button>
+			{:else if album.createsAlbum}
+				<span>
+					Songs go to a new album, <span class="font-medium">{album.name}</span>, created with the
+					first download
+				</span>
+				<Button variant="outline" size="sm" onclick={onChangeAlbum}>Change</Button>
 			{:else}
 				<span class="text-muted-foreground">
 					You choose the album in your library with the first download.

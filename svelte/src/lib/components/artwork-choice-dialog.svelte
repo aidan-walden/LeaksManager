@@ -26,7 +26,8 @@
 <AlertDialog.Root bind:open>
 	<AlertDialog.Portal>
 		<AlertDialog.Overlay />
-		<AlertDialog.Content>
+		<!-- The import waits for an answer, and Escape is not one. -->
+		<AlertDialog.Content escapeKeydownBehavior="ignore">
 			<AlertDialog.Header>
 				<AlertDialog.Title>Embedded Artwork Found</AlertDialog.Title>
 				<AlertDialog.Description>
@@ -36,7 +37,7 @@
 				</AlertDialog.Description>
 			</AlertDialog.Header>
 
-			<AlertDialog.Footer class="flex-col sm:flex-row gap-2">
+			<AlertDialog.Footer class="flex-col gap-2 sm:flex-row">
 				<Button variant="outline" onclick={handleInheritFromAlbum} class="w-full sm:w-auto">
 					Inherit from Album
 				</Button>

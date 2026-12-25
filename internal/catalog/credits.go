@@ -12,18 +12,34 @@ import (
 // songName is what the name cell of a song says. The first line is the title, often as
 // "Other Artist - Title". Credits follow in brackets, such as "(feat. X & Y)".
 type songName struct {
-	title     string   // "" when unknown
-	leads     []string // the artists named before the title; empty means the main artist
-	leadGiven bool     // the cell names a lead artist, even if that is "???"
-	features  []string
-	producers []string
-	engineers []string
-	altTitles []string
-	markers   []string
+	title string   // "" when unknown
+	leads []string // empty means the main artist, unless leadUnknown
+	// leadUnknown is true if the sheet says that the lead artist isn't known.
+	leadUnknown bool
+	features    []string
+	producers   []string
+	engineers   []string
+	altTitles   []string
+	markers     []string
 }
 
-func parseSongName(cellText string) songName {
-	var name songName
+// maxCreditLength is how much of a name or credit is read, in bytes. Real ones are far
+// shorter, and splitting takes longer than linear time.
+const maxCreditLength = 4000
+
+func clip(s string) string {
+	if len(s) <= maxCreditLength {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxCreditLength], "")
+}
+
+// parseSongName reads a song's name cell. artistCell is the text of the sheet's artist
+// column: it wins if it says anything, even if that is "???".
+func parseSongName(cellText, artistCell string) songName {
+	cellText = clip(cellText)
+	name := songName{leads: splitNames(artistCell)}
+	artistListed := len(name.leads) > 0
 	firstLine := true
 	var title strings.Builder
 	for _, part := range splitGroups(cellText) {
@@ -56,12 +72,19 @@ func parseSongName(cellText string) songName {
 	}
 
 	text, emoji := cutMarkers(title.String())
-	name.markers = append(emoji, name.markers...)
+	name.markers = appendNames(appendNames(nil, emoji), name.markers)
+	// "Runaway - Live" is a title, so with an artist in the column only that artist, or an
+	// unknown one, is cut off the title.
 	if lead, rest, ok := cutLead(text); ok {
-		name.leadGiven = true
-		name.leads = splitNames(lead)
-		text = rest
+		leads := splitNames(lead)
+		if !artistListed {
+			name.leads, text = leads, rest
+			name.leadUnknown = len(leads) == 0
+		} else if len(appendNames(slices.Clone(name.leads), leads)) == len(name.leads) {
+			text = rest
+		}
 	}
+	name.leadUnknown = name.leadUnknown || artistCell != "" && len(name.leads) == 0
 	name.title = cleanTitle(text)
 	return name
 }
@@ -174,7 +197,7 @@ var nameSeparator = regexp.MustCompile(`\s*(?:,|;|\n)\s*&?\s*|\s+&\s+`)
 // the sheet doesn't really name anyone.
 func splitNames(s string) []string {
 	var names []string
-	for _, name := range splitOutsideQuotes(s) {
+	for _, name := range splitOutsideQuotes(clip(s)) {
 		name = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(name), "(?)"))
 		// The one comma that is known to belong to a name.
 		if strings.EqualFold(name, "The Creator") && len(names) > 0 && strings.EqualFold(names[len(names)-1], "Tyler") {

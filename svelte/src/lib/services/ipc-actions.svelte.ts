@@ -48,7 +48,7 @@ export function createIpcActions(runtimeErrors: RuntimeErrorNotifier) {
 		refreshCatalogTab: action('RefreshCatalogTab'),
 		getCatalogTab: action('GetCatalogTab'),
 		getCatalogSongs: action('GetCatalogSongs'),
-		mapCatalogAlbum: action('MapCatalogAlbum'),
+		chooseCatalogAlbum: action('ChooseCatalogAlbum'),
 		startCatalogDownloads: action('StartCatalogDownloads'),
 		getCatalogDownloads: action('GetCatalogDownloads'),
 		resolveCatalogArtists: action('ResolveCatalogArtists'),

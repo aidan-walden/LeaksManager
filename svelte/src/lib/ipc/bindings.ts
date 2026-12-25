@@ -21,8 +21,7 @@ export type RawIpcBindings = Omit<
 	CreateSongsWithMetadata(
 		input: CreateSongsInput
 	): ReturnType<GoBindings['CreateSongsWithMetadata']>;
-	// A null mapping cancels the downloads that wait for one.
-	ResolveCatalogArtists(mapping: ArtistMapping | null): Promise<void>;
+	ResolveCatalogArtists(mapping: ArtistMapping): Promise<void>;
 };
 
 function toGoMapping(mapping: ArtistMapping): Record<string, number | null> {
@@ -44,7 +43,7 @@ const bindings: RawIpcBindings = {
 		});
 	},
 	ResolveCatalogArtists(mapping) {
-		return Service.ResolveCatalogArtists(mapping && toGoMapping(mapping));
+		return Service.ResolveCatalogArtists(toGoMapping(mapping));
 	}
 };
 

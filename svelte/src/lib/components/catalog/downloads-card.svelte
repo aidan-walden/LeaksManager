@@ -70,6 +70,9 @@
 			Downloads
 			<span class="ml-2 font-normal text-muted-foreground">{summary}</span>
 		</button>
+		{#if catalog.isWaitingForArtists}
+			<Button size="sm" onclick={() => catalog.askForArtists()}>Map artists</Button>
+		{/if}
 		{#if active.length > 0}
 			<Button variant="ghost" size="sm" onclick={() => catalog.cancelDownloads([])}>
 				Cancel all

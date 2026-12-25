@@ -74,11 +74,12 @@ Tags can be written to MP3, M4A, FLAC, and OGG.
 
 `parse.go` reads a sheet's public HTML view, so it also works for sheets with downloads disabled. Each tab is cached as JSON in `catalog_tabs`, and a failed refresh keeps that copy.
 
-- **What the sheet lists wins, field by field.** Listed artists and producers are found or created by their exact names. Only a field that the sheet lacks (`???` counts as lacking) uses the file's tags, artist mapping or producer aliases. See `internal/library/catalog.go`.
-- **Every catalog album maps to a local album**, which the user chooses once. `StartCatalogDownloads` starts nothing while an album in the batch has no mapping. Deleting the local album deletes the mapping, so the user is asked again.
+- **What the sheet lists wins, field by field.** Listed artists and producers are found or created by their exact names. Only a field that the sheet lacks (`???` counts as lacking) uses the file's tags, artist mapping or producer aliases. If only the lead artist is unknown, the listed guests are kept. See `internal/library/catalog.go`.
+- **Every catalog album maps to a local album**, which the user chooses once. `StartCatalogDownloads` starts nothing while an album in the batch has no choice. Deleting the local album deletes the choice, so the user is asked again.
+- "Create New" is only a choice until the first download succeeds. `ImportDownload` looks up the choice and creates the album, artists, producers and song in one transaction, so a failed import leaves nothing behind.
 - Mappings and download records use the spreadsheet's ID and keys made from names, never row IDs, so they survive a refresh.
 - To support another file host, add it to `hosts.go`. Only use a host's ordinary public download. Anything that needs a login or captcha opens in the browser.
-- Go reports download progress with the `catalog-downloads` event.
+- Go reports download progress with the `catalog-downloads` event. Events and `GetCatalogDownloads` can arrive out of order, so the renderer compares revisions.
 
 ## Database & Migrations
 

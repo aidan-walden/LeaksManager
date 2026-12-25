@@ -76,11 +76,11 @@
 				<span class={['font-medium break-words', !song.title && 'text-muted-foreground italic']}>
 					{title}
 				</span>
-				{#each song.markers as marker (marker)}
+				{#each song.markers as marker, i (i)}
 					<span class="ml-1 text-xs text-muted-foreground">{marker}</span>
 				{/each}
 				<span class="block text-xs break-words text-muted-foreground">
-					{song.artists.join(', ') || 'Unknown artist'}
+					{song.artists.join(', ') || ['Unknown artist', ...song.features].join(', ')}
 					{#if song.producers.length > 0}
 						· prod. {song.producers.join(', ')}
 					{/if}

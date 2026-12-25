@@ -69,7 +69,7 @@ func TestMatchProducersFromFilename(t *testing.T) {
 		{"Song [Metro].mp3", other, []int64{}},
 		{"Metro Boomin x Wheezy.mp3", restricted, []int64{metro, wheezy}},
 	} {
-		got, err := f.matchProducersFromFilename(f.ctx, tc.filename, []int64{tc.artist})
+		got, err := matchProducersFromFilename(f.ctx, f.db, tc.filename, []int64{tc.artist})
 		noErr(t, err)
 		equal(t, tc.filename, got, tc.want)
 	}

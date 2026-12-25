@@ -17,10 +17,13 @@ const source = (id: number, ...tabs: CatalogSource['tabs']): CatalogSource => ({
 	tabs
 });
 const album = (key: string) => ({ key, name: key }) as CatalogAlbum;
+let revision = 0;
+const list = (...downloads: CatalogDownload[]) => ({ revision: ++revision, downloads });
 const download = (id: number, status: CatalogDownload['status'], more = {}) =>
 	({
 		id,
 		status,
+		revision: ++revision,
 		sourceId: 1,
 		songKey: `s${id}`,
 		unmappedArtists: [],
@@ -35,7 +38,7 @@ describe('CatalogController', () => {
 		refreshCatalogTab: vi.fn(),
 		getCatalogTab: vi.fn(),
 		getCatalogSongs: vi.fn(),
-		mapCatalogAlbum: vi.fn(),
+		chooseCatalogAlbum: vi.fn(),
 		startCatalogDownloads: vi.fn(),
 		getCatalogDownloads: vi.fn(),
 		resolveCatalogArtists: vi.fn()
@@ -50,7 +53,7 @@ describe('CatalogController', () => {
 		]);
 		ipc.getCatalogTab.mockResolvedValue({ albums: [album('a'), album('b')] });
 		ipc.getCatalogSongs.mockResolvedValue({ songs: [], total: 120, downloadableTotal: 0 });
-		ipc.getCatalogDownloads.mockResolvedValue([]);
+		ipc.getCatalogDownloads.mockResolvedValue({ revision: 0, downloads: [] });
 		catalog = new CatalogController({
 			ipcActions: ipc as unknown as IpcActions,
 			onLibraryChange
@@ -125,13 +128,12 @@ describe('CatalogController', () => {
 		await vi.waitFor(() => expect(catalog.albumQuestion?.album.key).toBe('a'));
 		expect(catalog.albumQuestion?.remaining).toBe(2);
 		await catalog.chooseAlbum(null);
-		expect(ipc.mapCatalogAlbum).toHaveBeenLastCalledWith(1, 'songs', 'a', null);
-		expect(onLibraryChange).toHaveBeenCalledTimes(1);
+		expect(ipc.chooseCatalogAlbum).toHaveBeenLastCalledWith(1, 'songs', 'a', null);
 
 		await vi.waitFor(() => expect(catalog.albumQuestion?.album.key).toBe('b'));
 		await catalog.chooseAlbum(7);
-		expect(ipc.mapCatalogAlbum).toHaveBeenLastCalledWith(1, 'songs', 'b', 7);
-		expect(onLibraryChange).toHaveBeenCalledTimes(1);
+		expect(ipc.chooseCatalogAlbum).toHaveBeenLastCalledWith(1, 'songs', 'b', 7);
+		expect(onLibraryChange).not.toHaveBeenCalled();
 
 		expect(await started).toBe(3);
 		expect(catalog.albumQuestion).toBeNull();
@@ -145,13 +147,13 @@ describe('CatalogController', () => {
 		catalog.albumQuestion?.settle(false);
 		expect(await started).toBe(0);
 		expect(ipc.startCatalogDownloads).toHaveBeenCalledTimes(1);
-		expect(ipc.mapCatalogAlbum).not.toHaveBeenCalled();
+		expect(ipc.chooseCatalogAlbum).not.toHaveBeenCalled();
 	});
 
 	it('keeps the question open when the choice could not be saved', async () => {
 		await catalog.open();
 		void catalog.changeAlbum(album('a'));
-		ipc.mapCatalogAlbum.mockRejectedValue(new Error('album not found'));
+		ipc.chooseCatalogAlbum.mockRejectedValue(new Error('album not found'));
 		await expect(catalog.chooseAlbum(9)).rejects.toThrow();
 		expect(catalog.albumQuestion?.album.key).toBe('a');
 	});
@@ -183,12 +185,60 @@ describe('CatalogController', () => {
 		catalog.updateDownloads([later]);
 		expect(catalog.artistQuestion).toEqual(['A', 'B']);
 
-		ipc.getCatalogDownloads.mockResolvedValue([download(1, 'importing'), later]);
+		ipc.getCatalogDownloads.mockResolvedValue(list(download(1, 'importing'), later));
 		await catalog.resolveArtists({ A: 'CREATE_NEW', B: 3 });
 		expect(ipc.resolveCatalogArtists).toHaveBeenCalledWith({ A: 'CREATE_NEW', B: 3 });
 		expect(catalog.artistQuestion).toEqual(['C']);
 
 		catalog.updateDownloads([download(2, 'cancelled')]);
 		expect(catalog.artistQuestion).toBeNull();
+	});
+
+	it('reloads the library when a list says that a download is done', async () => {
+		await catalog.open();
+		vi.useFakeTimers();
+		catalog.updateDownloads([download(1, 'importing')]);
+		const done = download(1, 'done');
+		ipc.getCatalogDownloads.mockResolvedValue(list(done));
+		await catalog.loadDownloads();
+		catalog.updateDownloads([done]); // the event comes last
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(onLibraryChange).toHaveBeenCalledTimes(1);
+	});
+
+	it('ignores a list or an event that is older than what it shows', async () => {
+		const importing = download(1, 'importing');
+		const before = list(importing);
+		const started = download(2, 'queued'); // after the list was made
+		catalog.updateDownloads([download(1, 'done'), started]);
+		ipc.getCatalogDownloads.mockResolvedValue(before);
+		await catalog.loadDownloads();
+		expect(catalog.downloads.map((d) => d.status)).toEqual(['done', 'queued']);
+
+		ipc.getCatalogDownloads.mockResolvedValue(list()); // all cleared
+		await catalog.loadDownloads();
+		catalog.updateDownloads([importing]);
+		ipc.getCatalogDownloads.mockResolvedValue(before);
+		await catalog.loadDownloads();
+		expect(catalog.downloads).toEqual([]);
+	});
+
+	it('lets the user come back to the question about artists', () => {
+		catalog.updateDownloads([download(1, 'needsArtists', { unmappedArtists: ['A'] })]);
+		catalog.postponeArtists();
+		expect(catalog.artistQuestion).toBeNull();
+		catalog.updateDownloads([download(2, 'needsArtists', { unmappedArtists: ['B'] })]);
+		expect(catalog.artistQuestion).toBeNull();
+		expect(catalog.isWaitingForArtists).toBe(true);
+		expect(ipc.resolveCatalogArtists).not.toHaveBeenCalled();
+
+		catalog.askForArtists();
+		expect(catalog.artistQuestion).toEqual(['A', 'B']);
+
+		// Once nothing waits, the next download asks by itself again.
+		catalog.postponeArtists();
+		catalog.updateDownloads([download(1, 'cancelled'), download(2, 'cancelled')]);
+		catalog.updateDownloads([download(3, 'needsArtists', { unmappedArtists: ['C'] })]);
+		expect(catalog.artistQuestion).toEqual(['C']);
 	});
 });

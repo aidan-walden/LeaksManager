@@ -27,6 +27,10 @@ export function songState({ librarySongId, links }: CatalogSong): SongState {
 	return links.length > 0 ? 'browserOnly' : 'noLink';
 }
 
+export function downloadAllLabel(count: number): string {
+	return count === 1 ? 'Download 1 song' : `Download all ${plural(count, 'song')}`;
+}
+
 export function plural(count: number, noun: string): string {
 	return `${count.toLocaleString('en')} ${noun}${count === 1 ? '' : 's'}`;
 }

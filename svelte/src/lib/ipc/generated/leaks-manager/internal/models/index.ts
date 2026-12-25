@@ -21,6 +21,7 @@ export type {
     CatalogAlbum,
     CatalogDownload,
     CatalogDownloadInput,
+    CatalogDownloadList,
     CatalogDownloadStart,
     CatalogLink,
     CatalogPreview,

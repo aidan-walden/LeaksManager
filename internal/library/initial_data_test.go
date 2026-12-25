@@ -68,7 +68,7 @@ func TestNoCallNeedsASecondConnection(t *testing.T) {
 		id := f.song(models.CreateSongInput{Name: name, ArtistIDs: []int64{artist}, ProducerIDs: []int64{producer}, AlbumID: &album})
 		f.update(models.UpdateSongInput{ID: id, AlbumName: ptr("New"), ArtistIDs: []int64{artist}})
 	}
-	_, err := f.matchProducersFromFilename(f.ctx, "PP.mp3", []int64{artist})
+	_, err := matchProducersFromFilename(f.ctx, f.db, "PP.mp3", []int64{artist})
 	noErr(t, err)
 	_, err = f.UpdateSettings(f.ctx, models.UpdateSettingsInput{})
 	noErr(t, err)

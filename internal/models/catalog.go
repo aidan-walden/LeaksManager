@@ -64,8 +64,12 @@ type CatalogAlbum struct {
 	DownloadableCount int `json:"downloadableCount"`
 	InLibraryCount    int `json:"inLibraryCount"`
 
-	// LocalAlbumID is where the album's songs go, or null if the user hasn't chosen yet.
+	// LocalAlbumID is where the album's songs go. It is null if the user hasn't chosen yet,
+	// or chose a new album.
 	LocalAlbumID *int64 `json:"localAlbumId"`
+	// CreatesAlbum is true while the chosen new album doesn't exist yet. The first
+	// successful download creates it.
+	CreatesAlbum bool `json:"createsAlbum"`
 	// SuggestedAlbumID is the local album with the most similar name, if one is close.
 	SuggestedAlbumID *int64 `json:"suggestedAlbumId"`
 }
@@ -78,8 +82,9 @@ type CatalogLink struct {
 
 type CatalogSong struct {
 	Key          string        `json:"key"`
-	Title        string        `json:"title"`   // "" when the sheet doesn't know it
-	Artists      []string      `json:"artists"` // empty when the sheet doesn't know them
+	Title        string        `json:"title"`    // "" when the sheet doesn't know it
+	Artists      []string      `json:"artists"`  // empty when the sheet doesn't know them
+	Features     []string      `json:"features"` // the guests, when Artists is empty
 	Producers    []string      `json:"producers"`
 	Engineers    []string      `json:"engineers"`
 	AltTitles    []string      `json:"altTitles"`
@@ -154,8 +159,17 @@ const (
 	DownloadCancelled    CatalogDownloadStatus = "cancelled"
 )
 
+// CatalogDownloadList is every download, as of a revision.
+type CatalogDownloadList struct {
+	Revision  int64             `json:"revision"`
+	Downloads []CatalogDownload `json:"downloads"`
+}
+
 type CatalogDownload struct {
-	ID       int64                 `json:"id"`
+	ID int64 `json:"id"`
+	// Revision grows with every change to any download. Reports and calls can arrive out
+	// of order, and the higher revision is the newer one.
+	Revision int64                 `json:"revision"`
 	SourceID int64                 `json:"sourceId"`
 	GID      string                `json:"gid"`
 	SongKey  string                `json:"songKey"`

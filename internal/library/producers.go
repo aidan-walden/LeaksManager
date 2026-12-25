@@ -129,30 +129,27 @@ func getProducersWithAliases(ctx context.Context, q db.Querier) ([]models.Produc
 
 // findOrCreateProducers returns the producers with exactly these names, ignoring case, in
 // order. It doesn't look at aliases.
-func (l *Library) findOrCreateProducers(ctx context.Context, names []string) ([]int64, error) {
+func findOrCreateProducers(ctx context.Context, tx *sql.Tx, names []string) ([]int64, error) {
 	var ids []int64
-	err := db.InTx(ctx, l.db, func(tx *sql.Tx) error {
-		ts := now()
-		for _, name := range names {
-			producer, err := queryFirst(ctx, tx, producerDest,
-				`SELECT `+producerCols+` FROM producers WHERE LOWER(name) = LOWER(?) ORDER BY id LIMIT 1`, name)
-			if err != nil {
-				return err
-			}
-			var id int64
-			if producer != nil {
-				id = producer.ID
-			} else if id, err = insert(ctx, tx,
-				`INSERT INTO producers (name, created_at, updated_at) VALUES (?, ?, ?)`, name, ts, ts); err != nil {
-				return err
-			}
-			if !slices.Contains(ids, id) {
-				ids = append(ids, id)
-			}
+	ts := now()
+	for _, name := range names {
+		producer, err := queryFirst(ctx, tx, producerDest,
+			`SELECT `+producerCols+` FROM producers WHERE LOWER(name) = LOWER(?) ORDER BY id LIMIT 1`, name)
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	})
-	return ids, err
+		var id int64
+		if producer != nil {
+			id = producer.ID
+		} else if id, err = insert(ctx, tx,
+			`INSERT INTO producers (name, created_at, updated_at) VALUES (?, ?, ?)`, name, ts, ts); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 // pattern is a lowercase producer name or alias to look for in a filename. With artistIDs,
@@ -163,8 +160,8 @@ type pattern struct {
 	artistIDs  []int64
 }
 
-func (l *Library) matchProducersFromFilename(ctx context.Context, filename string, songArtistIDs []int64) ([]int64, error) {
-	producers, err := getProducersWithAliases(ctx, l.db)
+func matchProducersFromFilename(ctx context.Context, q db.Querier, filename string, songArtistIDs []int64) ([]int64, error) {
+	producers, err := getProducersWithAliases(ctx, q)
 	if err != nil {
 		return nil, err
 	}

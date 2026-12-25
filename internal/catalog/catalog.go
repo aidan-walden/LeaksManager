@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"leaks-manager/internal/library"
@@ -211,6 +212,11 @@ func (c *Catalog) refresh(ctx context.Context, s source, gid string) error {
 			message: "The sheet has no songs that the app can read anymore, so the last copy was kept."}
 	}
 	artwork := c.fetchAllArtwork(ctx, fetched.Albums)
+	defer func() {
+		for _, image := range artwork {
+			os.Remove(image.partialPath) // fails harmlessly once it is moved
+		}
+	}()
 
 	c.writes.Lock()
 	defer c.writes.Unlock()
@@ -237,14 +243,22 @@ func (c *Catalog) refresh(ctx context.Context, s source, gid string) error {
 	return err
 }
 
-type image struct {
-	data []byte
-	ext  string
-}
+// image is a fetched image in a partial file. Its name comes from its content, so the tabs
+// that show the same image share one file.
+type image struct{ partialPath, name string }
 
+// The most artwork that one refresh fetches.
+const (
+	maxImages       = 500
+	maxArtworkBytes = 512 << 20
+)
+
+// fetchAllArtwork writes each image to disk as it arrives, because a sheet can have more of
+// them than fit in memory.
 func (c *Catalog) fetchAllArtwork(ctx context.Context, albums []album) map[string]image {
-	const parallel, maxImages = 6, 500
+	const parallel = 6
 	var (
+		total  atomic.Int64
 		mu     sync.Mutex
 		wg     sync.WaitGroup
 		images = map[string]image{}
@@ -257,14 +271,22 @@ func (c *Catalog) fetchAllArtwork(ctx context.Context, albums []album) map[strin
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
+			if total.Load() >= maxArtworkBytes {
+				return
+			}
 			data, ext, err := c.fetchArtwork(ctx, a.imageURL)
+			total.Add(int64(len(data)))
+			var img image
+			if err == nil {
+				img, err = c.writePartialImage(data, ext)
+			}
 			if err != nil {
 				slog.WarnContext(ctx, "fetch catalog artwork", "album", a.Name, "err", err)
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			images[a.Key] = image{data, ext}
+			images[a.Key] = img
 		})
 	}
 	wg.Wait()
@@ -273,23 +295,30 @@ func (c *Catalog) fetchAllArtwork(ctx context.Context, albums []album) map[strin
 
 const artworkPrefix = "art-"
 
-// saveArtwork stores an image under a name made from its content, so the tabs that show the
-// same image share one file.
-func (c *Catalog) saveArtwork(img image) (string, error) {
-	sum := sha256.Sum256(img.data)
-	relPath := path.Join(storage.UploadsRoot, string(storage.Catalog), artworkPrefix+hex.EncodeToString(sum[:16])+img.ext)
-	fullPath, err := storage.UploadsFilePath(c.staticPath, relPath)
+func (c *Catalog) writePartialImage(data []byte, ext string) (image, error) {
+	file, err := os.CreateTemp(c.dir(), partialPrefix+"*")
 	if err != nil {
-		return "", err
+		return image{}, err
 	}
-	if info, err := os.Stat(fullPath); err == nil && info.Size() == int64(len(img.data)) {
-		return relPath, nil
+	_, err = file.Write(data)
+	if err := errors.Join(err, file.Chmod(0o644), file.Close()); err != nil {
+		os.Remove(file.Name())
+		return image{}, err
 	}
-	if err := os.WriteFile(fullPath, img.data, 0o644); err != nil {
-		os.Remove(fullPath)
-		return "", err
+	sum := sha256.Sum256(data)
+	return image{file.Name(), artworkPrefix + hex.EncodeToString(sum[:16]) + ext}, nil
+}
+
+// saveArtwork moves a fetched image to where the app serves it from. The caller holds
+// c.writes, so no other refresh can take it for unused before the tab is saved.
+func (c *Catalog) saveArtwork(img image) (string, error) {
+	fullPath := filepath.Join(c.dir(), img.name)
+	if _, err := os.Stat(fullPath); err != nil {
+		if err := os.Rename(img.partialPath, fullPath); err != nil {
+			return "", err
+		}
 	}
-	return relPath, nil
+	return path.Join(storage.UploadsRoot, string(storage.Catalog), img.name), nil
 }
 
 func (c *Catalog) dir() string {
@@ -363,11 +392,11 @@ func (c *Catalog) albumViews(ctx context.Context, s source, t *tab) ([]models.Ca
 	if err != nil {
 		return nil, err
 	}
-	mappings, err := c.lib.CatalogAlbumMappings(ctx, s.spreadsheetID)
+	choices, err := c.lib.CatalogAlbumChoices(ctx, s.spreadsheetID)
 	if err != nil {
 		return nil, err
 	}
-	inLibrary, err := c.libraryIndex(ctx, s.spreadsheetID)
+	inLibrary, err := c.libraryIndex(ctx, s.spreadsheetID, t)
 	if err != nil {
 		return nil, err
 	}
@@ -385,8 +414,8 @@ func (c *Catalog) albumViews(ctx context.Context, s source, t *tab) ([]models.Ca
 			ExecProducers: nonNil(a.ExecProducers), Year: optional(a.Year), Label: optional(a.Label),
 			Description: optional(a.Description), Timeline: optional(a.Timeline), ArtworkPath: optional(a.Artwork),
 		}
-		if id, ok := mappings[a.Key]; ok {
-			views[i].LocalAlbumID = &id
+		if id, ok := choices[a.Key]; ok {
+			views[i].LocalAlbumID, views[i].CreatesAlbum = id, id == nil
 		} else {
 			views[i].SuggestedAlbumID = suggestAlbum(a, local)
 		}
@@ -458,12 +487,29 @@ func (c *Catalog) albumDetails(ctx context.Context, sourceID int64, t *tab) ([]a
 // libraryIndex finds the library song that a catalog song was downloaded as.
 type libraryIndex struct{ byKey, byURL map[string]int64 }
 
-func (c *Catalog) libraryIndex(ctx context.Context, spreadsheetID string) (libraryIndex, error) {
+// libraryIndex builds the index for the songs of a tab, which may be nil.
+func (c *Catalog) libraryIndex(ctx context.Context, spreadsheetID string, t *tab) (libraryIndex, error) {
 	index := libraryIndex{map[string]int64{}, map[string]int64{}}
 	downloads, err := c.lib.CatalogDownloads(ctx, spreadsheetID)
 	for _, d := range downloads {
 		index.byKey[d.SongKey] = d.SongID
 		index.byURL[d.URL] = d.SongID
+	}
+	if t == nil || len(downloads) == 0 {
+		return index, err
+	}
+	// All links of a downloaded song lead to it, not only the one that was used. So a row
+	// that lists the same file again is in the library too.
+	for _, s := range t.Songs {
+		id := index.find(s)
+		if id == nil {
+			continue
+		}
+		for _, link := range s.Links {
+			if _, ok := index.byURL[link]; !ok && isDownloadable(link) {
+				index.byURL[link] = *id
+			}
+		}
 	}
 	return index, err
 }
@@ -507,8 +553,12 @@ func (c *Catalog) Songs(ctx context.Context, q models.CatalogQuery, limit, offse
 	start := min(max(offset, 0), len(matches))
 	end := min(start+min(max(limit, 0), maxPageSize), len(matches))
 	for _, m := range matches[start:end] {
+		artists, features := m.artists(s.mainArtist), []string{}
+		if len(artists) == 0 {
+			features = nonNil(m.Features)
+		}
 		page.Songs = append(page.Songs, models.CatalogSong{
-			Key: m.Key, Title: m.Title, Artists: nonNil(m.artists(s.mainArtist)), Producers: nonNil(m.Producers),
+			Key: m.Key, Title: m.Title, Artists: nonNil(artists), Features: features, Producers: nonNil(m.Producers),
 			Engineers: nonNil(m.Engineers), AltTitles: nonNil(m.AltTitles), Markers: nonNil(m.Markers),
 			AlbumKey: m.AlbumKey, AlbumName: names[m.AlbumKey], Section: m.Section, Notes: m.Notes, Length: m.Length,
 			RecordedDate: m.Recorded, SurfacedDate: m.Surfaced, Type: m.Type, Availability: m.Availability,
@@ -520,12 +570,12 @@ func (c *Catalog) Songs(ctx context.Context, q models.CatalogQuery, limit, offse
 
 // match returns the songs a query selects. The tab is nil if it was never fetched.
 func (c *Catalog) match(ctx context.Context, s source, q models.CatalogQuery) ([]song, *tab, libraryIndex, error) {
-	index, err := c.libraryIndex(ctx, s.spreadsheetID)
-	if err != nil {
-		return nil, nil, index, err
-	}
 	t, err := c.loadTab(ctx, s.id, q.GID)
 	if err != nil || t == nil {
+		return nil, nil, libraryIndex{}, err
+	}
+	index, err := c.libraryIndex(ctx, s.spreadsheetID, t)
+	if err != nil {
 		return nil, nil, index, err
 	}
 	words := strings.Fields(strings.ToLower(q.Search))
@@ -547,43 +597,56 @@ func (c *Catalog) match(ctx context.Context, s source, q models.CatalogQuery) ([
 
 // contains reports whether every word is somewhere in the song's names or notes.
 func (s song) contains(words []string, mainArtist string) bool {
-	parts := slices.Concat([]string{s.Title, s.Notes}, s.artists(mainArtist), s.Producers, s.Engineers, s.AltTitles, s.Markers)
+	parts := slices.Concat([]string{s.Title, s.Notes}, s.artists(mainArtist), s.Features, s.Producers, s.Engineers, s.AltTitles, s.Markers)
 	text := strings.ToLower(strings.Join(parts, "\n"))
 	return !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) })
 }
 
 // --- Album mapping ---
 
-// MapAlbum sets which local album a catalog album's songs go to. Without an ID it creates
-// one from what the catalog knows. It returns the local album's ID.
-func (c *Catalog) MapAlbum(ctx context.Context, sourceID int64, gid, albumKey string, localAlbumID *int64) (int64, error) {
+// ChooseAlbum sets which local album a catalog album's songs go to. Without an ID it is a
+// new album, which the first successful download creates.
+func (c *Catalog) ChooseAlbum(ctx context.Context, sourceID int64, gid, albumKey string, localAlbumID *int64) error {
 	s, err := c.source(ctx, sourceID)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if localAlbumID != nil {
-		return *localAlbumID, c.lib.MapCatalogAlbum(ctx, s.spreadsheetID, albumKey, *localAlbumID)
+	if localAlbumID == nil {
+		t, err := c.loadTab(ctx, sourceID, gid)
+		if err != nil {
+			return err
+		}
+		if t == nil {
+			return errors.New("this tab was not fetched yet")
+		}
+		albums, err := c.newAlbums(ctx, s, t)
+		if err != nil {
+			return err
+		}
+		album, ok := albums[albumKey]
+		if !ok {
+			return errors.New("the album is no longer in the sheet")
+		}
+		if len(album.Artists) == 0 {
+			return library.ErrNoAlbumArtist
+		}
 	}
-	t, err := c.loadTab(ctx, sourceID, gid)
+	return c.lib.ChooseCatalogAlbum(ctx, s.spreadsheetID, albumKey, localAlbumID)
+}
+
+// newAlbums describes the local album to create for each album of a tab, by key.
+func (c *Catalog) newAlbums(ctx context.Context, s source, t *tab) (map[string]library.NewCatalogAlbum, error) {
+	details, err := c.albumDetails(ctx, s.id, t)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	if t == nil {
-		return 0, errors.New("this tab was not fetched yet")
+	albums := make(map[string]library.NewCatalogAlbum, len(details))
+	for _, a := range details {
+		albums[a.Key] = library.NewCatalogAlbum{
+			Name: a.Name, Artists: a.artists(s.mainArtist), Year: optional(a.Year), ArtworkPath: optional(a.Artwork),
+		}
 	}
-	albums, err := c.albumDetails(ctx, sourceID, t)
-	if err != nil {
-		return 0, err
-	}
-	i := slices.IndexFunc(albums, func(a album) bool { return a.Key == albumKey })
-	if i < 0 {
-		return 0, errors.New("the album is no longer in the sheet")
-	}
-	a := albums[i]
-	created, err := c.lib.CreateCatalogAlbum(ctx, s.spreadsheetID, albumKey, library.NewCatalogAlbum{
-		Name: a.Name, Artists: a.artists(s.mainArtist), Year: optional(a.Year), ArtworkPath: optional(a.Artwork),
-	})
-	return created.ID, err
+	return albums, nil
 }
 
 // suggestAlbum returns the local album whose name is closest to a catalog album's, if any

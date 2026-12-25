@@ -64,7 +64,7 @@
 	badge: string | null
 )}
 	<label
-		class="flex cursor-pointer items-center gap-3 rounded-md border border-transparent p-2 hover:bg-accent has-checked:border-primary has-checked:bg-accent has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-not-allowed has-disabled:opacity-60"
+		class="relative flex cursor-pointer items-center gap-3 rounded-md border border-transparent p-2 hover:bg-accent has-checked:border-primary has-checked:bg-accent has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-not-allowed has-disabled:opacity-60"
 	>
 		<input
 			type="radio"
@@ -102,7 +102,7 @@
 		<Dialog.Header>
 			<Dialog.Title>Where should songs from “{album.name}” go?</Dialog.Title>
 			<Dialog.Description>
-				{#if current}
+				{#if current || album.createsAlbum}
 					This only affects songs you download from now on.
 				{:else}
 					They take on the album's name, artwork and other details. You are asked once per album,
@@ -122,7 +122,7 @@
 					album.artworkPath,
 					album.name,
 					[album.artists.join(', '), album.year].filter(Boolean).join(' · '),
-					'Create New'
+					album.createsAlbum ? 'Create New (current)' : 'Create New'
 				)}
 			</div>
 			{#if album.artists.length === 0}
@@ -161,7 +161,11 @@
 			<Button variant="outline" onclick={onCancel} disabled={saving}>Cancel</Button>
 			<Button onclick={confirm} disabled={choice === null || saving} class="max-w-72">
 				<span class="truncate">
-					{choice === 'new' ? 'Create album' : chosen ? `Use “${chosen.name}”` : 'Choose an album'}
+					{choice === 'new'
+						? 'Use a new album'
+						: chosen
+							? `Use “${chosen.name}”`
+							: 'Choose an album'}
 				</span>
 			</Button>
 		</Dialog.Footer>

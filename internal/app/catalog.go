@@ -54,22 +54,21 @@ func (s *Service) GetCatalogSongs(ctx context.Context, query models.CatalogQuery
 	return s.catalog.Songs(ctx, query, limit, offset)
 }
 
-// MapCatalogAlbum chooses the local album for a catalog album's songs. Without a local
-// album it creates one.
-func (s *Service) MapCatalogAlbum(ctx context.Context, sourceID int64, gid, albumKey string, localAlbumID *int64) (int64, error) {
-	return s.catalog.MapAlbum(ctx, sourceID, gid, albumKey, localAlbumID)
+// ChooseCatalogAlbum sets the local album for a catalog album's songs. Without one it is a
+// new album, which the first successful download creates.
+func (s *Service) ChooseCatalogAlbum(ctx context.Context, sourceID int64, gid, albumKey string, localAlbumID *int64) error {
+	return s.catalog.ChooseAlbum(ctx, sourceID, gid, albumKey, localAlbumID)
 }
 
 func (s *Service) StartCatalogDownloads(ctx context.Context, input models.CatalogDownloadInput) (models.CatalogDownloadStart, error) {
 	return s.catalog.Start(ctx, input)
 }
 
-func (s *Service) GetCatalogDownloads() []models.CatalogDownload {
+func (s *Service) GetCatalogDownloads() models.CatalogDownloadList {
 	return s.catalog.Downloads()
 }
 
-// ResolveCatalogArtists answers the downloads that wait for unknown artists. A null mapping
-// cancels them.
+// ResolveCatalogArtists answers the downloads that wait for unknown artists.
 func (s *Service) ResolveCatalogArtists(artistMapping map[string]*int64) {
 	s.catalog.ResolveArtists(artistMapping)
 }

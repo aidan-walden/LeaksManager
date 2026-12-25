@@ -12,7 +12,7 @@
 		SONGS_PER_PAGE,
 		type CatalogController
 	} from '$lib/features/catalog/catalog-controller.svelte';
-	import { plural, songState } from '$lib/features/catalog/format';
+	import { downloadAllLabel, plural, songState } from '$lib/features/catalog/format';
 	import type { CatalogSongPage, CatalogTabView } from '$lib/ipc';
 
 	let {
@@ -124,7 +124,7 @@
 			<Button size="sm" onclick={downloadSelected}>Download selected</Button>
 		{:else if page.downloadableTotal > 0}
 			<Button variant="outline" size="sm" onclick={downloadAll}>
-				Download all ({page.downloadableTotal.toLocaleString('en')})
+				{downloadAllLabel(page.downloadableTotal)}
 			</Button>
 		{/if}
 	</div>

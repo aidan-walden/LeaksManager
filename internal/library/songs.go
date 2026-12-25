@@ -12,9 +12,34 @@ import (
 	"leaks-manager/internal/storage"
 )
 
-func (l *Library) createSong(ctx context.Context, in models.CreateSongInput) (models.Song, error) {
+func (l *Library) createSong(ctx context.Context, in models.CreateSongInput) (song models.Song, err error) {
+	err = db.InTx(ctx, l.db, func(tx *sql.Tx) error {
+		song, err = insertSong(ctx, tx, in)
+		return err
+	})
+	if err != nil {
+		return models.Song{}, err
+	}
+	return song, nil
+}
+
+func insertSong(ctx context.Context, tx *sql.Tx, in models.CreateSongInput) (models.Song, error) {
 	ts := now()
-	song := models.Song{
+	id, err := insert(ctx, tx,
+		`INSERT INTO songs (name, filepath, album_id, artwork_path, genre, year, track_number, duration, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.Name, in.Filepath, in.AlbumID, in.ArtworkPath, in.Genre, in.Year, in.TrackNumber, in.Duration, ts, ts)
+	if err != nil {
+		return models.Song{}, err
+	}
+	if err := linkOrdered(ctx, tx, songArtists, id, in.ArtistIDs, ts); err != nil {
+		return models.Song{}, err
+	}
+	if err := linkOrdered(ctx, tx, songProducers, id, in.ProducerIDs, ts); err != nil {
+		return models.Song{}, err
+	}
+	return models.Song{
+		ID:          id,
 		Name:        in.Name,
 		AlbumID:     in.AlbumID,
 		ArtworkPath: in.ArtworkPath,
@@ -25,24 +50,7 @@ func (l *Library) createSong(ctx context.Context, in models.CreateSongInput) (mo
 		Filepath:    in.Filepath,
 		CreatedAt:   ts,
 		UpdatedAt:   ts,
-	}
-	err := db.InTx(ctx, l.db, func(tx *sql.Tx) (err error) {
-		song.ID, err = insert(ctx, tx,
-			`INSERT INTO songs (name, filepath, album_id, artwork_path, genre, year, track_number, duration, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			in.Name, in.Filepath, in.AlbumID, in.ArtworkPath, in.Genre, in.Year, in.TrackNumber, in.Duration, ts, ts)
-		if err != nil {
-			return err
-		}
-		if err := linkOrdered(ctx, tx, songArtists, song.ID, in.ArtistIDs, ts); err != nil {
-			return err
-		}
-		return linkOrdered(ctx, tx, songProducers, song.ID, in.ProducerIDs, ts)
-	})
-	if err != nil {
-		return models.Song{}, err
-	}
-	return song, nil
+	}, nil
 }
 
 // GetSongReadable returns nil and no error when the song doesn't exist.

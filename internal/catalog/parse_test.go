@@ -2,12 +2,15 @@ package catalog
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func equal(t *testing.T, what string, got, want any) {
@@ -148,6 +151,35 @@ func TestColumnsAreFoundByMeaning(t *testing.T) {
 		Links: []string{"https://pillows.su/f/abcdefabcdef"}})
 }
 
+func TestArtistColumnWins(t *testing.T) {
+	for _, c := range []struct {
+		artist, name string
+		want         song
+	}{
+		{"Rook Alder", "Runaway - Live", song{Title: "Runaway - Live", Leads: []string{"Rook Alder"}}},
+		{"Rook Alder", "Rook Alder - Low Tide", song{Title: "Low Tide", Leads: []string{"Rook Alder"}}},
+		{"Rook Alder & Bex", "rook alder - Low Tide - Live", song{Title: "Low Tide - Live", Leads: []string{"Rook Alder", "Bex"}}},
+		{"Rook Alder", "??? - Low Tide", song{Title: "Low Tide", Leads: []string{"Rook Alder"}}},
+		{"???", "Low Tide", song{Title: "Low Tide", LeadUnknown: true}},
+		{"???", "Rook Alder - Low Tide", song{Title: "Low Tide", Leads: []string{"Rook Alder"}}},
+		{"", "Low Tide", song{Title: "Low Tide"}},
+		{"", "Rook Alder - Low Tide", song{Title: "Low Tide", Leads: []string{"Rook Alder"}}},
+	} {
+		parsed, err := parseTab(strings.NewReader("<table>" + row("Artist", "Name", "Quality", "Links") +
+			row(c.artist, c.name, "CDQ", link(1)) + "</table>"))
+		if err != nil || len(parsed.Songs) != 1 {
+			t.Fatalf("%+v, %v", parsed, err)
+		}
+		s := parsed.Songs[0]
+		equal(t, c.artist+" / "+c.name, song{Title: s.Title, Leads: s.Leads, LeadUnknown: s.LeadUnknown}, c.want)
+	}
+	equal(t, "unknown lead", song{LeadUnknown: true, Features: []string{"Bex"}}.artists("Nova Quill"), []string(nil))
+}
+
+func TestRepeatedMarkers(t *testing.T) {
+	equal(t, "markers", parseSongName("⭐⭐ Foo\n[Demo] [Demo]", "").markers, []string{"⭐", "Demo"})
+}
+
 func TestTabsWithoutSongs(t *testing.T) {
 	for _, header := range [][]string{
 		{"Era", "Name", "Notes", "Art Type", "Image", "Links"},
@@ -166,6 +198,61 @@ func TestHostileSpansStaySmall(t *testing.T) {
 	grid, err := readGrid(strings.NewReader(page))
 	if err != nil || len(grid) != 2 || len(grid[0]) > maxColumns {
 		t.Errorf("%d rows, %v", len(grid), err)
+	}
+}
+
+// heapOf returns how much memory the result of build holds on to.
+func heapOf[T any](build func() T) (T, uint64) {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	result := build()
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	return result, max(after.HeapAlloc, before.HeapAlloc) - before.HeapAlloc
+}
+
+func TestHostileGridStaysSmall(t *testing.T) {
+	wide := "<table>" + strings.Repeat(`<tr><td colspan="200">a</td></tr>`, 49_000) + "</table>"
+	grid, size := heapOf(func() [][]cell {
+		grid, err := readGrid(strings.NewReader(wide))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grid
+	})
+	if len(grid) != 49_000 || size > 40<<20 {
+		t.Errorf("%d rows take %d MB", len(grid), size>>20)
+	}
+
+	// Content in the last column needs the cells before it, so the total has a limit.
+	far := "<table>" + strings.Repeat(`<tr><td colspan="199"></td><td>b</td></tr>`, 49_000) + "</table>"
+	if _, err := readGrid(strings.NewReader(far)); !errors.Is(err, errTooLarge) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestHostileNamesAreQuick(t *testing.T) {
+	long := strings.Repeat("ab", 24_500)
+	start := time.Now()
+	for range 2_000 {
+		if isTypo(long, long[1:]) {
+			t.Fatal("long names count as a typo")
+		}
+	}
+	page := "<table>" + row("Era", "Name", "Quality", "Links")
+	for _, name := range []string{long, long[1:], strings.Repeat("a, ", 16_000), strings.Repeat("⭐ ", 12_000) + "x", strings.Repeat("(\n", 16_000)} {
+		page += row(name, name, "CDQ", link(1))
+	}
+	if _, err := parseTab(strings.NewReader(page + "</table>")); err != nil {
+		t.Fatal(err)
+	}
+	// It takes milliseconds. Quadratic work on these names takes several seconds.
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("took %s", took)
+	}
+	if !isTypo("supertidal", "supertidl") || isTypo("harbor1", "harbor2") || isTypo("harbor", "harborlong") {
+		t.Error("isTypo is wrong about short names")
 	}
 }
 

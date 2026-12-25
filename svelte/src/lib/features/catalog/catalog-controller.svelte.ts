@@ -3,6 +3,7 @@ import type {
 	ArtistMapping,
 	CatalogAlbum,
 	CatalogDownload,
+	CatalogDownloadList,
 	CatalogProblem,
 	CatalogQuery,
 	CatalogSongPage,
@@ -53,6 +54,10 @@ export function isActive({ status }: CatalogDownload) {
 	return status !== 'done' && status !== 'failed' && status !== 'cancelled';
 }
 
+function isWaiting({ status }: CatalogDownload) {
+	return status === 'needsArtists';
+}
+
 // Holds what the Catalog view shows, and its downloads. It outlives the view, so coming back
 // shows the same place, and downloads can ask their questions from any view.
 export class CatalogController {
@@ -72,7 +77,7 @@ export class CatalogController {
 
 	downloads = $state.raw<CatalogDownload[]>([]);
 	albumQuestion = $state.raw<AlbumQuestion | null>(null);
-	// Artists that downloads wait for the user to map. It doesn't grow while the user answers.
+	// The open question about artists. It doesn't grow while the user answers.
 	artistQuestion = $state.raw<string[] | null>(null);
 
 	source = $derived(this.sources?.find((source) => source.id === this.sourceId) ?? null);
@@ -82,6 +87,10 @@ export class CatalogController {
 		Object.entries(noFilters).some(([name, value]) => this.filters[name as 'search'] !== value)
 	);
 
+	isWaitingForArtists = $derived(this.downloads.some(isWaiting));
+
+	#artistsPostponed = false;
+	#listRevision = 0;
 	#ipcActions: IpcActions;
 	#onLibraryChange: CatalogControllerOptions['onLibraryChange'];
 	#latestTabRequest = 0;
@@ -106,16 +115,41 @@ export class CatalogController {
 	}
 
 	async loadDownloads() {
-		this.downloads = await this.#ipcActions.getCatalogDownloads();
-		this.#askForArtists();
+		const { revision, downloads }: CatalogDownloadList =
+			await this.#ipcActions.getCatalogDownloads();
+		if (revision < this.#listRevision) return; // a newer list came first
+		this.#listRevision = revision;
+		const listed = new Map(downloads.map((download) => [download.id, download]));
+		// An event can be newer than this list, both for a download in it and for one that
+		// started after it. Anything else that it lacks was cleared.
+		const newer = this.downloads.filter((download) => download.revision > revision);
+		for (const download of newer) listed.set(download.id, download);
+		this.#setDownloads([...listed.values()]);
 	}
 
-	#askForArtists() {
-		const waiting = this.downloads.filter((download) => download.status === 'needsArtists');
-		if (waiting.length === 0) {
+	// Takes in the downloads that Go reports as changed.
+	updateDownloads(changed: CatalogDownload[]) {
+		const downloads = new Map(this.downloads.map((download) => [download.id, download]));
+		for (const download of changed) {
+			const known = downloads.get(download.id)?.revision ?? this.#listRevision;
+			if (download.revision > known) downloads.set(download.id, download);
+		}
+		this.#setDownloads([...downloads.values()]);
+	}
+
+	#setDownloads(downloads: CatalogDownload[]) {
+		const wasDone = new Set(
+			this.downloads.filter(({ status }) => status === 'done').map(({ id }) => id)
+		);
+		this.downloads = downloads;
+		if (!this.isWaitingForArtists) {
 			this.artistQuestion = null;
-		} else {
-			this.artistQuestion ??= [...new Set(waiting.flatMap((download) => download.unmappedArtists))];
+			this.#artistsPostponed = false;
+		} else if (!this.#artistsPostponed) {
+			this.askForArtists();
+		}
+		if (downloads.some(({ id, status }) => status === 'done' && !wasDone.has(id))) {
+			this.#scheduleReload();
 		}
 	}
 
@@ -278,7 +312,7 @@ export class CatalogController {
 				await this.loadDownloads();
 				return started;
 			}
-			// Ask about one album at a time. The next answer may be the album just created.
+			// Ask about one album at a time.
 			const { sourceId, gid } = input.query;
 			if (!(await this.#askForAlbum(unmappedAlbums[0], unmappedAlbums.length, sourceId, gid))) {
 				return 0;
@@ -307,34 +341,15 @@ export class CatalogController {
 		});
 	}
 
-	// Answers the open question with a local album, or with null to create one.
+	// Answers the open question with a local album, or with null for a new one. The first
+	// successful download creates that.
 	async chooseAlbum(localAlbumId: number | null) {
 		const question = this.albumQuestion;
 		if (!question) return;
 		const { sourceId, gid, album } = question;
-		await this.#ipcActions.mapCatalogAlbum(sourceId, gid, album.key, localAlbumId);
-		if (localAlbumId === null) await this.#onLibraryChange();
+		await this.#ipcActions.chooseCatalogAlbum(sourceId, gid, album.key, localAlbumId);
 		question.settle(true);
 		await this.reload();
-	}
-
-	// Takes in the downloads that Go reports as changed.
-	updateDownloads(changed: CatalogDownload[]) {
-		const updates = new Map(changed.map((download) => [download.id, download]));
-		const finished = changed.some(({ id, status }) => {
-			const before = this.downloads.find((download) => download.id === id);
-			return status === 'done' && before?.status !== 'done';
-		});
-		this.downloads = [
-			...this.downloads.map((download) => {
-				const update = updates.get(download.id);
-				updates.delete(download.id);
-				return update ?? download;
-			}),
-			...updates.values()
-		];
-		this.#askForArtists();
-		if (finished) this.#scheduleReload();
 	}
 
 	// Many songs can finish in quick succession, so this waits a moment for more.
@@ -346,7 +361,21 @@ export class CatalogController {
 		}, RELOAD_DELAY);
 	}
 
-	async resolveArtists(mapping: ArtistMapping | null) {
+	// Asks which artists the waiting downloads mean.
+	askForArtists() {
+		this.#artistsPostponed = false;
+		this.artistQuestion ??= [
+			...new Set(this.downloads.filter(isWaiting).flatMap((download) => download.unmappedArtists))
+		];
+	}
+
+	// Closes the question. Its downloads wait until the user comes back to it or cancels them.
+	postponeArtists() {
+		this.artistQuestion = null;
+		this.#artistsPostponed = true;
+	}
+
+	async resolveArtists(mapping: ArtistMapping) {
 		this.artistQuestion = null;
 		try {
 			await this.#ipcActions.resolveCatalogArtists(mapping);

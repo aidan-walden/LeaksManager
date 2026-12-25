@@ -129,7 +129,7 @@ func (l *Library) CreateSongsWithMetadata(ctx context.Context, in models.CreateS
 		if !in.UseEmbeddedArtwork {
 			draft.Metadata.Artwork = nil
 		}
-		song, err := l.importSong(ctx, draft, artistIDs, nil)
+		song, err := l.importSong(ctx, draft, artistIDs)
 		if err != nil {
 			slog.ErrorContext(ctx, "import song", "file", draft.OriginalFilename, "err", err)
 			continue
@@ -162,28 +162,32 @@ func (l *Library) resolveArtistMapping(ctx context.Context, in models.CreateSong
 				ids[name] = *id
 				continue
 			}
+			var err error
 			// Also finds an artist created earlier in this loop under another case.
-			artist, err := findArtistByName(ctx, tx, name)
-			if err != nil {
+			if ids[name], err = findOrCreateArtist(ctx, tx, name); err != nil {
 				return err
 			}
-			if artist == nil {
-				created, err := createArtist(ctx, tx, models.CreateArtistInput{Name: name})
-				if err != nil {
-					return err
-				}
-				artist = &created
-			}
-			ids[name] = artist.ID
 		}
 		return nil
 	})
 	return ids, err
 }
 
-// importSong creates one song. Without known producers it matches them from the filename. If
-// it fails, it deletes the song's upload and any artwork saved for it.
-func (l *Library) importSong(ctx context.Context, draft models.SongImportDraft, mapping map[string]int64, producers []string) (_ models.Song, err error) {
+func findOrCreateArtist(ctx context.Context, tx *sql.Tx, name string) (int64, error) {
+	artist, err := findArtistByName(ctx, tx, name)
+	if err != nil {
+		return 0, err
+	}
+	if artist != nil {
+		return artist.ID, nil
+	}
+	created, err := createArtist(ctx, tx, models.CreateArtistInput{Name: name})
+	return created.ID, err
+}
+
+// importSong creates one song. If it fails, it deletes the song's upload and any artwork
+// saved for it.
+func (l *Library) importSong(ctx context.Context, draft models.SongImportDraft, mapping map[string]int64) (_ models.Song, err error) {
 	relPath, err := l.unclaimedUpload(ctx, draft.Filepath)
 	if err != nil {
 		return models.Song{}, err
@@ -201,19 +205,14 @@ func (l *Library) importSong(ctx context.Context, draft models.SongImportDraft, 
 			return models.Song{}, err
 		}
 	}
-	artistIDs, err := l.draftArtistIDs(ctx, draft.ParsedArtists, mapping)
+	artistIDs, err := draftArtistIDs(ctx, l.db, draft.ParsedArtists, mapping)
 	if err != nil {
 		return models.Song{}, err
 	}
 	if len(artistIDs) == 0 && album != nil {
 		artistIDs = artistIDsOf(album.Artists)
 	}
-	var producerIDs []int64
-	if len(producers) > 0 {
-		producerIDs, err = l.findOrCreateProducers(ctx, producers)
-	} else {
-		producerIDs, err = l.matchProducersFromFilename(ctx, draft.OriginalFilename, artistIDs)
-	}
+	producerIDs, err := matchProducersFromFilename(ctx, l.db, draft.OriginalFilename, artistIDs)
 	if err != nil {
 		return models.Song{}, err
 	}
@@ -221,24 +220,22 @@ func (l *Library) importSong(ctx context.Context, draft models.SongImportDraft, 
 	meta := draft.Metadata
 	var artworkPath *string
 	if meta.Artwork != nil {
-		ext := "jpg"
-		if meta.Artwork.MimeType == "image/png" {
-			ext = "png"
-		}
-		saved, err := storage.SaveBase64(l.staticPath, storage.Artwork, "artwork."+ext, meta.Artwork.Data)
-		if err != nil {
-			slog.WarnContext(ctx, "save embedded artwork", "file", draft.OriginalFilename, "err", err)
-		} else {
-			artworkPath = &saved
-			owned = append(owned, saved)
+		if artworkPath = l.saveEmbeddedArtwork(ctx, draft); artworkPath != nil {
+			owned = append(owned, *artworkPath)
 		}
 	} else if album != nil {
 		artworkPath = positive(album.ArtworkPath)
 	}
 
-	return l.createSong(ctx, models.CreateSongInput{
+	draft.Filepath = relPath
+	return l.createSong(ctx, songInput(draft, artistIDs, producerIDs, artworkPath))
+}
+
+func songInput(draft models.SongImportDraft, artistIDs, producerIDs []int64, artworkPath *string) models.CreateSongInput {
+	meta := draft.Metadata
+	return models.CreateSongInput{
 		Name:        cmp.Or(deref(meta.Title), draft.OriginalFilename),
-		Filepath:    relPath,
+		Filepath:    draft.Filepath,
 		ArtistIDs:   artistIDs,
 		ProducerIDs: producerIDs,
 		AlbumID:     draft.AlbumID,
@@ -247,7 +244,23 @@ func (l *Library) importSong(ctx context.Context, draft models.SongImportDraft, 
 		Year:        positive(meta.Year),
 		TrackNumber: positive(meta.TrackNumber),
 		Duration:    positive(meta.Duration),
-	})
+	}
+}
+
+// saveEmbeddedArtwork saves the art from a file's tags. It returns nil if that fails,
+// because the song can do without.
+func (l *Library) saveEmbeddedArtwork(ctx context.Context, draft models.SongImportDraft) *string {
+	art := draft.Metadata.Artwork
+	ext := "jpg"
+	if art.MimeType == "image/png" {
+		ext = "png"
+	}
+	saved, err := storage.SaveBase64(l.staticPath, storage.Artwork, "artwork."+ext, art.Data)
+	if err != nil {
+		slog.WarnContext(ctx, "save embedded artwork", "file", draft.OriginalFilename, "err", err)
+		return nil
+	}
+	return &saved
 }
 
 // unclaimedUpload checks a path from the renderer and returns its stored form. It rejects a
@@ -280,12 +293,12 @@ func (l *Library) unclaimedUpload(ctx context.Context, relPath string) (string, 
 
 // draftArtistIDs drops repeats, since a tag like "Drake, drake" names one artist twice. It
 // also drops names that are neither mapped nor in the library.
-func (l *Library) draftArtistIDs(ctx context.Context, names []string, mapping map[string]int64) ([]int64, error) {
+func draftArtistIDs(ctx context.Context, q db.Querier, names []string, mapping map[string]int64) ([]int64, error) {
 	var ids []int64
 	for _, name := range names {
 		id, ok := mapping[name]
 		if !ok {
-			artist, err := findArtistByName(ctx, l.db, name)
+			artist, err := findArtistByName(ctx, q, name)
 			if err != nil {
 				return nil, err
 			}

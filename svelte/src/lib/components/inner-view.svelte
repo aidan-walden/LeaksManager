@@ -93,8 +93,9 @@
 			open={true}
 			unmappedArtists={catalog.artistQuestion}
 			existingArtists={data.artists}
+			cancelLabel="Later"
 			onResolve={(mapping) => catalog.resolveArtists(mapping)}
-			onCancel={() => catalog.resolveArtists(null)}
+			onCancel={() => catalog.postponeArtists()}
 		/>
 	{/key}
 {/if}
