@@ -66,3 +66,26 @@ func TestResolvePaths(t *testing.T) {
 		t.Fatalf("env = %+v", env)
 	}
 }
+
+func TestMoveToRemoved(t *testing.T) {
+	dir := t.TempDir()
+	if err := (Paths{StaticPath: dir}).EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"first", "second"} { // the same name twice
+		relPath := "uploads/songs/a.mp3"
+		if err := os.WriteFile(filepath.Join(dir, relPath), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := MoveToRemoved(dir, relPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept, err := os.ReadDir(filepath.Join(dir, removedDir))
+	if err != nil || len(kept) != 2 {
+		t.Errorf("kept %v, %v", kept, err)
+	}
+	if err := MoveToRemoved(dir, "../local.db"); err == nil {
+		t.Error("moved a file from outside uploads")
+	}
+}

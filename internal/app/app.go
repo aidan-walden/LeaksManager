@@ -17,10 +17,14 @@ import (
 
 	"leaks-manager/internal/db"
 	"leaks-manager/internal/library"
+	"leaks-manager/internal/models"
 	"leaks-manager/internal/storage"
 )
 
 const appName = "Leaks Manager"
+
+// icloudSyncEvent carries each new ICloudSyncStatus.
+const icloudSyncEvent = "icloud-sync"
 
 // Run opens the library and shows the app until the user quits. build is the built renderer.
 func Run(build fs.FS) error {
@@ -32,6 +36,9 @@ func Run(build fs.FS) error {
 	lib := library.New(conn, paths.StaticPath)
 	service := newService(lib, paths.StaticPath)
 	service.catalog = newCatalog(conn, lib, paths.StaticPath)
+	service.icloudSync.Report = func(status models.ICloudSyncStatus) {
+		application.Get().Event.Emit(icloudSyncEvent, status)
+	}
 	service.syncer.ConfirmOpen = confirmOpenMusic
 	service.reveal = revealFile
 
@@ -48,6 +55,7 @@ func Run(build fs.FS) error {
 		},
 		// Not a defer: on macOS the process can exit without Run returning.
 		OnShutdown: func() {
+			service.icloudSync.Close()
 			service.catalog.Close()
 			if err := service.account.Close(); err != nil {
 				log.Printf("close Apple account: %v", err)
@@ -62,10 +70,12 @@ func Run(build fs.FS) error {
 	// a closed one is gone and has to be created again.
 	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
 		if len(app.Window.GetAll()) == 0 {
-			openWindow(app, &dropped)
+			openWindow(app, &dropped, service.icloudSync.Focus)
 		}
 	})
-	openWindow(app, &dropped)
+	openWindow(app, &dropped, service.icloudSync.Focus)
+
+	service.icloudSync.Start()
 
 	return app.Run()
 }
@@ -85,7 +95,7 @@ func openLibrary() (*sql.DB, storage.Paths, error) {
 	return conn, paths, nil
 }
 
-func openWindow(app *application.App, dropped *droppedFiles) {
+func openWindow(app *application.App, dropped *droppedFiles, onFocus func()) {
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  appName,
 		Width:  1280,
@@ -95,6 +105,7 @@ func openWindow(app *application.App, dropped *droppedFiles) {
 		// File objects. On Linux they get none either way: see droppedFiles.
 		EnableFileDrop: runtime.GOOS == "linux",
 	})
+	window.OnWindowEvent(events.Common.WindowFocus, func(*application.WindowEvent) { onFocus() })
 	window.OnWindowEvent(events.Common.WindowFilesDropped, func(event *application.WindowEvent) {
 		drop := event.Context()
 		if target := drop.DropTargetDetails(); target != nil {

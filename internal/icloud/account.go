@@ -1,32 +1,39 @@
 package icloud
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
 	"sync"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi/library"
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 )
 
 const machineName = "Leaks Manager"
 
-const expired = "your Apple Music sign-in expired: sign out and in again in Settings"
+var (
+	// ErrSignedOut means that nobody is signed in.
+	ErrSignedOut = errors.New("sign in to Apple Music in Settings first")
+	// ErrExpired means that only signing in again can help.
+	ErrExpired = errors.New("your Apple Music sign-in expired: sign out and in again in Settings")
+)
 
-var knownErrors = []struct {
-	err     error
-	message string
-}{
-	{amcore.ErrNoAccount, "sign in to Apple Music in Settings first"},
-	{amcore.ErrInvalidTwoStepCode, "that code was not accepted"},
-	{amcore.ErrLoginSessionNotFound, "the sign-in took too long: start again"},
-	{amcore.ErrSessionExpired, expired},
-	{amcore.ErrReauthRequired, expired},
-	{amcore.ErrDeviceLimitReached, "this Apple account has reached its device limit"},
-	{amcore.ErrSubscriptionInactive, "this Apple account has no active Apple Music subscription"},
-	{context.DeadlineExceeded, "the connection timed out"},
+// knownErrors has what to show instead of an error of the SDK.
+var knownErrors = []struct{ err, shown error }{
+	{amcore.ErrNoAccount, ErrSignedOut},
+	{amcore.ErrInvalidTwoStepCode, errors.New("that code was not accepted")},
+	{amcore.ErrLoginSessionNotFound, errors.New("the sign-in took too long: start again")},
+	{amcore.ErrSessionExpired, ErrExpired},
+	{amcore.ErrReauthRequired, ErrExpired},
+	{amcore.ErrDeviceLimitReached, errors.New("this Apple account has reached its device limit")},
+	{amcore.ErrSubscriptionInactive, errors.New("this Apple account has no active Apple Music subscription")},
+	{context.DeadlineExceeded, errors.New("the connection timed out")},
 }
 
 // Account is the Apple account that songs are uploaded to. The SDK keeps its session in dir
@@ -64,12 +71,34 @@ func (a *Account) Username() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return signedIn(manager).Name, nil
+}
+
+// signedIn returns the account in use, or an empty one.
+func signedIn(manager *amcore.Manager) amcore.AccountInfo {
 	for _, account := range manager.Accounts() {
 		if account.Ready {
-			return account.Name, nil
+			return account
 		}
 	}
-	return "", nil
+	return amcore.AccountInfo{}
+}
+
+// Key identifies the account that is signed in without naming it, or is "".
+func (a *Account) Key() (string, error) {
+	if username, err := a.Username(); err != nil || username == "" {
+		return "", err
+	}
+	manager, err := a.open()
+	if err != nil {
+		return "", err
+	}
+	info := signedIn(manager)
+	if info.ID == "" {
+		return "", nil // signed out just now
+	}
+	sum := sha256.Sum256([]byte("leaks-manager\x00" + cmp.Or(info.DSID, info.ID)))
+	return hex.EncodeToString(sum[:16]), nil
 }
 
 func (a *Account) SubmitCode(ctx context.Context, loginID, code string) error {
@@ -114,27 +143,54 @@ func (a *Account) SignOut() error {
 
 // OpenLibrary loads the signed-in user's iCloud Music Library.
 func (a *Account) OpenLibrary(ctx context.Context) (*Library, error) {
-	username, err := a.Username()
+	_, cloud, err := a.openCloud()
 	if err != nil {
 		return nil, err
 	}
+	return OpenLibrary(ctx, cloud)
+}
+
+// OpenRemote returns the signed-in user's iCloud Music Library for reading. It belongs to
+// this sign-in and stops working after it.
+func (a *Account) OpenRemote() (*Remote, error) {
+	key, err := a.Key()
+	if err != nil {
+		return nil, err
+	}
+	manager, cloud, err := a.openCloud()
+	if err != nil {
+		return nil, err
+	}
+	binding, err := manager.BindPlayback(signedIn(manager).ID)
+	if err != nil {
+		return nil, friendly(err)
+	}
+	return &Remote{account: key, tracks: cloud, http: newBlobClient(),
+		songs: &accountSongs{binding: binding, library: library.New(manager.AMPClient())}}, nil
+}
+
+func (a *Account) openCloud() (*amcore.Manager, *cloudlibrary.Client, error) {
+	username, err := a.Username()
+	if err != nil {
+		return nil, nil, err
+	}
 	if username == "" {
-		return nil, friendly(amcore.ErrNoAccount)
+		return nil, nil, ErrSignedOut
 	}
 	manager, err := a.open()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	client, _, err := manager.Account("")
 	if err != nil {
-		return nil, friendly(err)
+		return nil, nil, friendly(err)
 	}
 	cloud, err := client.CloudLibrary(
 		cloudlibrary.WithLibraryName(machineName), cloudlibrary.WithMachineName(machineName))
 	if err != nil {
-		return nil, friendly(err)
+		return nil, nil, friendly(err)
 	}
-	return OpenLibrary(ctx, cloud)
+	return manager, cloud, nil
 }
 
 func (a *Account) Close() error {

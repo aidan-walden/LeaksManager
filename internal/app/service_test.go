@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,8 +11,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"leaks-manager/internal/applemusic"
+	"leaks-manager/internal/icloudsync"
 	"leaks-manager/internal/library"
 	"leaks-manager/internal/models"
 	"leaks-manager/internal/storage"
@@ -34,9 +39,9 @@ func TestServiceExposesOnlyTheRendererAPI(t *testing.T) {
 		"AddCatalogSource", "CancelAppleSignIn", "CancelCatalogDownloads", "ChooseCatalogAlbum", "CleanupFiles",
 		"ClearFinishedCatalogDownloads", "CreateAlbum", "CreateArtist", "CreateProducerWithAliases",
 		"CreateSongsWithMetadata", "DeleteAlbum", "DeleteProducer", "DeleteSong", "GetAppleAccount",
-		"GetCatalogDownloads", "GetCatalogSongs", "GetCatalogSources", "GetCatalogTab", "GetInitialData",
+		"GetCatalogDownloads", "GetCatalogSongs", "GetCatalogSources", "GetCatalogTab", "GetICloudSync", "GetInitialData",
 		"GetSongsCount", "GetSongsReadable", "PreviewCatalogSource",
-		"RefreshCatalogTab", "RemoveCatalogSource", "ResolveCatalogArtists", "SetCatalogMainArtist",
+		"RefreshCatalogTab", "RemoveCatalogSource", "ResolveCatalogArtists", "SetCatalogMainArtist", "SetICloudSync",
 		"ShowInFileExplorer", "SignInToApple", "SignOutOfApple", "StartCatalogDownloads",
 		"SubmitAppleCode", "SyncSongsToAppleMusic", "UpdateAlbum", "UpdateProducerWithAliases",
 		"UpdateSettings", "UpdateSong", "UploadAlbumArt", "UploadAndExtractMetadata",
@@ -177,6 +182,64 @@ func TestOnlyOneSyncRunsAtATime(t *testing.T) {
 	if _, err := s.SyncSongsToAppleMusic(context.Background()); err == nil || !strings.Contains(err.Error(), "already running") {
 		t.Errorf("err = %v", err)
 	}
+}
+
+// busyRemote is an iCloud library that never answers.
+type busyRemote struct {
+	icloudsync.Remote
+	active *atomic.Int32
+}
+
+func (busyRemote) Account() string { return "a" }
+
+func (r busyRemote) Revision(ctx context.Context) (uint32, error) {
+	r.active.Add(1)
+	defer r.active.Add(-1)
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+func TestAPushInterruptsTheICloudSync(t *testing.T) {
+	s := newTestService(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	method := models.UnofficialSDK
+	if _, err := s.UpdateSettings(ctx, models.UpdateSettingsInput{AppleMusicMethod: &method, ImportToAppleMusic: new(true)}); err != nil {
+		t.Fatal(err)
+	}
+	var active atomic.Int32
+	s.icloudSync.Account = func() (string, error) { return "a", nil }
+	s.icloudSync.Open = func() (icloudsync.Remote, error) { return busyRemote{active: &active}, nil }
+	s.icloudSync.Start()
+	defer s.icloudSync.Close()
+	if status, err := s.SetICloudSync(ctx, true); err != nil || !status.Enabled {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	waitUntilActive := func() {
+		t.Helper()
+		for active.Load() == 0 {
+			if ctx.Err() != nil {
+				t.Fatal("the sync isn't running")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	waitUntilActive()
+
+	pushed := false
+	refused := errors.New("stop here")
+	s.syncer.OpenCloud = func(context.Context) (applemusic.CloudLibrary, error) {
+		pushed = true
+		time.Sleep(20 * time.Millisecond)
+		if active.Load() != 0 {
+			t.Error("both syncs run at once")
+		}
+		return nil, refused
+	}
+	if _, err := s.SyncSongsToAppleMusic(ctx); !errors.Is(err, refused) || !pushed {
+		t.Errorf("push: %v", err)
+	}
+	waitUntilActive() // It goes on by itself, even after a push that failed.
 }
 
 func TestArtworkStaysInGoBetweenImportSteps(t *testing.T) {

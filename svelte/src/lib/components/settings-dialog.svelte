@@ -54,9 +54,11 @@
 	let draft = $state(toDraft(settings));
 	const { ipcActions } = getAppServicesContext();
 
-	// sync state when settings prop changes
+	// Every reload of the library brings a new settings object, which must not discard what the
+	// user is changing. So only follow when a value is different.
+	const saved = $derived(JSON.stringify(toDraft(settings)));
 	$effect(() => {
-		draft = toDraft(settings);
+		draft = JSON.parse(saved);
 	});
 
 	async function handleSave() {

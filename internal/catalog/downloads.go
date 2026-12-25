@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"leaks-manager/internal/audiofile"
 	"leaks-manager/internal/library"
 	"leaks-manager/internal/models"
 	"leaks-manager/internal/storage"
@@ -58,7 +60,7 @@ type stagedDownload struct {
 	draft    models.SongImportDraft
 	metadata library.SourceMetadata
 	url      string
-	format   audioFormat
+	format   audiofile.Format
 }
 
 func (d *downloads) init(report func([]models.CatalogDownload)) {
@@ -326,7 +328,7 @@ func (c *Catalog) fetchSong(item *download) (*stagedDownload, error) {
 		}
 		if metadata.Title == "" && draft.Metadata.Title == nil {
 			// Nobody knows the title, so the file's name has to do.
-			draft.Metadata.Title = new(fileExtension.ReplaceAllString(filename, ""))
+			draft.Metadata.Title = new(strings.TrimSuffix(filename, format.Ext))
 		}
 		c.downloads.set(item, func() { item.UnmappedArtists = nonNil(unmapped) })
 		return &stagedDownload{draft: draft, metadata: metadata, url: link, format: format}, nil
@@ -337,7 +339,7 @@ func (c *Catalog) fetchSong(item *download) (*stagedDownload, error) {
 	return nil, failures[0]
 }
 
-func (c *Catalog) fetchFile(item *download, link string) (relPath, filename string, format audioFormat, err error) {
+func (c *Catalog) fetchFile(item *download, link string) (relPath, filename string, format audiofile.Format, err error) {
 	partial, err := os.CreateTemp(c.dir(), partialPrefix+"*")
 	if err != nil {
 		return "", "", format, err
@@ -351,10 +353,13 @@ func (c *Catalog) fetchFile(item *download, link string) (relPath, filename stri
 	if err := errors.Join(err, partial.Close()); err != nil {
 		return "", "", format, err
 	}
-	if format, partialPath, err = checkAudio(partialPath); err != nil {
+	if format, partialPath, err = audiofile.Check(partialPath); err != nil {
+		if errors.Is(err, audiofile.ErrWebPage) {
+			err = errNeedsBrowser
+		}
 		return "", "", format, err
 	}
-	filename = safeFilename(name, format.ext)
+	filename = audiofile.SafeName(name, format.Ext)
 	if relPath, err = storage.Adopt(c.staticPath, storage.Songs, filename, partialPath); err != nil {
 		return "", "", format, err
 	}
@@ -407,7 +412,7 @@ func (c *Catalog) importSong(item *download, staged *stagedDownload, artistMappi
 	note := ""
 	switch {
 	case err != nil || tagError == "":
-	case !staged.format.canTag:
+	case !staged.format.CanTag:
 		note = fmt.Sprintf("The app can't write tags to %s files, so the song's details are only in the library.",
 			formatName(staged.format))
 	default:
@@ -416,8 +421,8 @@ func (c *Catalog) importSong(item *download, staged *stagedDownload, artistMappi
 	return song, note, err
 }
 
-func formatName(f audioFormat) string {
-	switch f.ext {
+func formatName(f audiofile.Format) string {
+	switch f.Ext {
 	case ".wav":
 		return "WAV"
 	case ".aiff":

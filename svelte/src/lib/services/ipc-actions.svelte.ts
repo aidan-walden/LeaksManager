@@ -54,6 +54,8 @@ export function createIpcActions(runtimeErrors: RuntimeErrorNotifier) {
 		resolveCatalogArtists: action('ResolveCatalogArtists'),
 		cancelCatalogDownloads: action('CancelCatalogDownloads'),
 		clearFinishedCatalogDownloads: action('ClearFinishedCatalogDownloads'),
+		getICloudSync: action('GetICloudSync'),
+		setICloudSync: action('SetICloudSync'),
 		getAppleAccount: action('GetAppleAccount'),
 		signInToApple: action('SignInToApple'),
 		useAppleSecurityKey: action('UseAppleSecurityKey'),

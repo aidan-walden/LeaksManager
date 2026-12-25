@@ -29,6 +29,7 @@ export type CatalogSongPage = Result<Models.CatalogSongPage>;
 export type CatalogSource = Result<Models.CatalogSource>;
 export type CatalogTab = Result<Models.CatalogTab>;
 export type CatalogTabView = Result<Models.CatalogTabView>;
+export type ICloudSyncStatus = Result<Models.ICloudSyncStatus>;
 export type InitialData = Result<Models.InitialData>;
 export type ProducerWithAliases = Result<Models.ProducerWithAliases>;
 export type Settings = Result<Models.Settings>;

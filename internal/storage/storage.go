@@ -14,7 +14,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -22,6 +24,9 @@ const (
 	UploadsRoot = "uploads"
 	// DataDirEnv overrides the folder holding local.db and uploads/, in any build.
 	DataDirEnv = "LEAKS_MANAGER_DATA_DIR"
+
+	// removedDir keeps the files of songs that the iCloud sync removed.
+	removedDir = "removed"
 
 	appDirName = "leaks-manager"
 	dbFilename = "local.db"
@@ -158,6 +163,30 @@ func Adopt(staticPath string, category Category, filename, oldPath string) (stri
 		return "", err
 	}
 	return relPath, os.Rename(oldPath, fullPath)
+}
+
+// MoveToRemoved takes an uploaded file out of the library but keeps it, in removed/ in the
+// data folder.
+func MoveToRemoved(staticPath, relPath string) error {
+	fullPath, err := UploadsFilePath(staticPath, relPath)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(staticPath, removedDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	target := filepath.Join(dir, filepath.Base(fullPath))
+	if _, err := os.Lstat(target); err == nil { // Names have a random part, except in old rows.
+		target = filepath.Join(dir, rand.Text()+"-"+filepath.Base(fullPath))
+	}
+	return os.Rename(fullPath, target)
+}
+
+// IsFull reports whether an error means that the disk is full.
+func IsFull(err error) bool {
+	const windowsDiskFull = syscall.Errno(112)
+	return errors.Is(err, syscall.ENOSPC) || runtime.GOOS == "windows" && errors.Is(err, windowsDiskFull)
 }
 
 // newUpload picks a free path for an upload.

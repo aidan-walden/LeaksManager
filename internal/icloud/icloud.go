@@ -1,5 +1,5 @@
-// Package icloud uploads songs to the user's iCloud Music Library through amcore-hiro-go,
-// an unofficial Apple Music SDK. It needs no Music app, so it works on every platform.
+// Package icloud uploads songs to the user's iCloud Music Library, and reads it, through
+// amcore-hiro-go, an unofficial Apple Music SDK. It needs no Music app, so it works on every platform.
 package icloud
 
 import (
@@ -191,7 +191,7 @@ func durationMS(path string) int {
 func friendly(err error) error {
 	for _, known := range knownErrors {
 		if errors.Is(err, known.err) {
-			return errors.New(known.message)
+			return known.shown
 		}
 	}
 	return fmt.Errorf("Apple Music: %s", strings.TrimPrefix(cmp.Or(err.Error(), "unknown error"), "amcore: "))

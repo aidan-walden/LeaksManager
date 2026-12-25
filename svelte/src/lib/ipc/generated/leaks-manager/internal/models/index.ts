@@ -5,6 +5,7 @@ export {
     AppleMusicMethod,
     CatalogDownloadStatus,
     CatalogProblemKind,
+    ICloudSyncState,
     SyncStatus
 } from "./models.js";
 
@@ -38,6 +39,7 @@ export type {
     CreateProducerInput,
     CreateSongsWithMetadataInput,
     ExtractedMetadata,
+    ICloudSyncStatus,
     InitialData,
     Producer,
     ProducerAlias,

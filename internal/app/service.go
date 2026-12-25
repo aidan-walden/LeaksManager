@@ -11,6 +11,7 @@ import (
 	"leaks-manager/internal/applemusic"
 	"leaks-manager/internal/catalog"
 	"leaks-manager/internal/icloud"
+	"leaks-manager/internal/icloudsync"
 	"leaks-manager/internal/library"
 	"leaks-manager/internal/models"
 	"leaks-manager/internal/storage"
@@ -23,6 +24,7 @@ type Service struct {
 	syncer     *applemusic.Syncer
 	account    *icloud.Account
 	catalog    *catalog.Catalog
+	icloudSync *icloudsync.Syncer
 	staticPath string
 	reveal     func(path string) error
 
@@ -43,7 +45,13 @@ func newService(lib *library.Library, staticPath string) *Service {
 				return account.OpenLibrary(ctx)
 			},
 		},
-		account:    account,
+		account: account,
+		icloudSync: icloudsync.New(icloudsync.Options{
+			Library:    lib,
+			StaticPath: staticPath,
+			Account:    account.Key,
+			Open:       func() (icloudsync.Remote, error) { return account.OpenRemote() },
+		}),
 		staticPath: staticPath,
 	}
 }
@@ -119,7 +127,15 @@ func (s *Service) WriteAlbumMetadata(ctx context.Context, albumID int64) (models
 }
 
 func (s *Service) UpdateSettings(ctx context.Context, input models.UpdateSettingsInput) (models.Settings, error) {
-	return s.lib.UpdateSettings(ctx, input)
+	before, err := s.lib.GetSettings(ctx)
+	if err != nil {
+		return models.Settings{}, err
+	}
+	settings, err := s.lib.UpdateSettings(ctx, input)
+	if err == nil && settings.AppleMusicMethod != before.AppleMusicMethod {
+		s.icloudSync.Reset(ctx) // It only runs with the SDK.
+	}
+	return settings, err
 }
 
 // CleanupFiles deletes uploads the user decided not to import and returns how many it deleted.
@@ -187,7 +203,24 @@ func (s *Service) SyncSongsToAppleMusic(ctx context.Context) (models.SyncResult,
 		return models.SyncResult{}, errors.New("a sync is already running")
 	}
 	defer s.syncing.Unlock()
+	// The songs from iCloud can wait, the user can't. Both at once would mix up what is new.
+	resume, err := s.icloudSync.Pause(ctx)
+	if err != nil {
+		return models.SyncResult{}, err
+	}
+	defer resume()
 	return s.syncer.Sync(ctx)
+}
+
+// GetICloudSync reports on the sync from the iCloud Music Library to the app.
+func (s *Service) GetICloudSync(ctx context.Context) (models.ICloudSyncStatus, error) {
+	return s.icloudSync.Status(ctx)
+}
+
+// SetICloudSync turns that sync on or off for the account that is signed in. It takes effect
+// at once, and keeps all songs.
+func (s *Service) SetICloudSync(ctx context.Context, enabled bool) (models.ICloudSyncStatus, error) {
+	return s.icloudSync.SetEnabled(ctx, enabled)
 }
 
 // GetAppleAccount reports who is signed in for uploads through the unofficial SDK.
@@ -201,25 +234,39 @@ func (s *Service) GetAppleAccount() (models.AppleAccount, error) {
 
 // SignInToApple sends the password to Apple. It is never stored.
 func (s *Service) SignInToApple(ctx context.Context, username, password string) (models.AppleSignIn, error) {
-	return s.account.SignIn(ctx, username, password)
+	result, err := s.account.SignIn(ctx, username, password)
+	if err == nil && result.LoginID == nil {
+		s.icloudSync.Reset(ctx)
+	}
+	return result, err
 }
 
 // UseAppleSecurityKey waits until the user inserts and touches the security key. Pass a PIN
 // only after a result that asks for it. CancelAppleSignIn stops the wait.
 func (s *Service) UseAppleSecurityKey(ctx context.Context, loginID, pin string) (models.AppleKeyResult, error) {
-	return s.account.UseSecurityKey(ctx, loginID, pin)
+	result, err := s.account.UseSecurityKey(ctx, loginID, pin)
+	if result.Done {
+		s.icloudSync.Reset(ctx)
+	}
+	return result, err
 }
 
 func (s *Service) SubmitAppleCode(ctx context.Context, loginID, code string) error {
-	return s.account.SubmitCode(ctx, loginID, code)
+	if err := s.account.SubmitCode(ctx, loginID, code); err != nil {
+		return err
+	}
+	s.icloudSync.Reset(ctx)
+	return nil
 }
 
 func (s *Service) CancelAppleSignIn(loginID string) error {
 	return s.account.CancelSignIn(loginID)
 }
 
-func (s *Service) SignOutOfApple() error {
-	return s.account.SignOut()
+func (s *Service) SignOutOfApple(ctx context.Context) error {
+	err := s.account.SignOut()
+	s.icloudSync.Reset(ctx)
+	return err
 }
 
 func (s *Service) stashArtwork(drafts []models.SongImportDraft) {

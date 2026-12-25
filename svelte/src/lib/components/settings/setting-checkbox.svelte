@@ -9,6 +9,7 @@
 		label,
 		description,
 		tooltip,
+		disabled = false,
 		checked = $bindable(),
 		children
 	}: {
@@ -16,6 +17,7 @@
 		label: string;
 		description: string;
 		tooltip?: string;
+		disabled?: boolean;
 		checked: boolean;
 		/** A control that finishes the label's sentence. */
 		children?: Snippet;
@@ -29,7 +31,7 @@
 				<Tooltip.Trigger>
 					{#snippet child({ props })}
 						<div class="-ml-8 flex items-center gap-4" {...props}>
-							<Checkbox {id} bind:checked aria-describedby="{id}-description" />
+							<Checkbox {id} bind:checked {disabled} aria-describedby="{id}-description" />
 							<Label for={id} class="leading-snug">{label}</Label>
 						</div>
 					{/snippet}

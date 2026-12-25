@@ -184,8 +184,8 @@ func TestSignedOutAccount(t *testing.T) {
 
 func TestFriendlyErrors(t *testing.T) {
 	wrapped := errors.Join(errors.New("daap"), amcore.ErrSessionExpired)
-	if got := friendly(wrapped).Error(); got != expired {
-		t.Errorf("got %q", got)
+	if got := friendly(wrapped); got != ErrExpired {
+		t.Errorf("got %v", got)
 	}
 	if got := friendly(amcore.ErrAuthenticationFailed).Error(); got != "Apple Music: authentication failed" {
 		t.Errorf("got %q", got)

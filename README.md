@@ -15,6 +15,7 @@ Desktop app for managing music leaks and supporting metadata.
 - Producer alias matching from filenames
 - Artwork handling with album-to-song inheritance
 - Optional Apple Music sync: through the Music app on macOS, or by uploading to your iCloud Music Library on any platform (unofficial, needs a subscription)
+- Optional sync from your iCloud Music Library: downloads the songs that you uploaded yourself, and follows later edits and deletions
 - Catalog: browse the songs that a Google Sheets tracker lists, and download them into your library with the metadata from the sheet
 
 ## Requirements
@@ -62,6 +63,8 @@ The sign-in accepts two-factor codes and, experimentally, the security keys of y
 
 Songs are saved in `uploads/songs/` and artwork in `uploads/artwork/`. The app creates both.
 
+When a song that came from your iCloud Music Library is deleted in Apple Music, it leaves the library here too, but its file is kept in `removed/`. Nothing in the app needs that folder.
+
 ## Metadata Workflow
 
 An import calls the backend twice, both times in `internal/library/workflows.go`:
@@ -80,9 +83,12 @@ Tags can be written to MP3, M4A, FLAC, and OGG files.
 ├── internal/
 │   ├── app/                   # window, methods the renderer calls, file routes
 │   ├── applemusic/            # Apple Music sync
+│   ├── audiofile/             # recognizes downloaded audio files
+│   ├── catalog/               # songs from Google Sheets trackers
 │   ├── db/                    # SQLite connection and migrations
 │   ├── grandslam/             # the part of the Apple sign-in that accepts security keys
-│   ├── icloud/                # Apple sign-in and iCloud Music Library uploads
+│   ├── icloud/                # Apple sign-in, and access to the iCloud Music Library
+│   ├── icloudsync/            # sync from the iCloud Music Library to the app
 │   ├── library/               # CRUD, import workflow, tag write-back, settings
 │   ├── metadata/              # reading and writing audio tags
 │   ├── models/                # types shared with the renderer

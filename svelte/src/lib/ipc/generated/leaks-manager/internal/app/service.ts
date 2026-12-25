@@ -107,6 +107,13 @@ export function GetCatalogTab(sourceID: number, gid: string): $CancellablePromis
     return $Call.ByID(136622914, sourceID, gid);
 }
 
+/**
+ * GetICloudSync reports on the sync from the iCloud Music Library to the app.
+ */
+export function GetICloudSync(): $CancellablePromise<models$0.ICloudSyncStatus> {
+    return $Call.ByID(2073744583);
+}
+
 export function GetInitialData(): $CancellablePromise<models$0.InitialData> {
     return $Call.ByID(2471412752);
 }
@@ -146,6 +153,14 @@ export function ResolveCatalogArtists(artistMapping: { [_ in string]?: number | 
 
 export function SetCatalogMainArtist(sourceID: number, mainArtist: string): $CancellablePromise<void> {
     return $Call.ByID(868961257, sourceID, mainArtist);
+}
+
+/**
+ * SetICloudSync turns that sync on or off for the account that is signed in. It takes effect
+ * at once, and keeps all songs.
+ */
+export function SetICloudSync(enabled: boolean): $CancellablePromise<models$0.ICloudSyncStatus> {
+    return $Call.ByID(2556248915, enabled);
 }
 
 /**

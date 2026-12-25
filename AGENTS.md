@@ -51,6 +51,8 @@ JSON contract (`internal/models/models.go`): a nullable output is a pointer with
 - `internal/metadata/` reads and writes tags with TagLib (WASM, no CGO). A zero field in `Tags` leaves the file's tag alone.
 - `internal/applemusic/` drives the Music app via `osascript`. Titles and paths are untrusted: pass them as `argv`, never inside the script.
 - `internal/icloud/` signs in to Apple and uploads to the iCloud Music Library through the unofficial `amcore-hiro-go` SDK. It works on every platform. Never log a sign-in's arguments. `signin.go` asks `grandslam` first whether the account has security keys, because the SDK's sign-in only knows codes.
+- `internal/icloudsync/` brings the songs that the user uploaded to iCloud down into the library. See "iCloud Sync".
+- `internal/audiofile/` recognizes a downloaded file by its content. Use it for every file that didn't come from the user.
 - `internal/grandslam/` signs in to Apple's GrandSlam service and trades a confirmed security key for a token that the SDK takes as the password. It links to one unexported SDK function; `TestProvisionOptionsMatchTheSDK` guards it when the SDK is updated. `grandslamtest` is a fake Apple for tests: never test with a real account.
 - `internal/securitykey/` gets a signature from a FIDO2 key, over USB or through `webauthn.dll` on Windows.
 - `internal/catalog/` reads Google Sheets trackers, caches them, and downloads their songs. Sheets and downloads are untrusted: make every request through `request` in `client.go`, which refuses private addresses. It never writes library tables itself.
@@ -80,6 +82,19 @@ Tags can be written to MP3, M4A, FLAC, and OGG.
 - Mappings and download records use the spreadsheet's ID and keys made from names, never row IDs, so they survive a refresh.
 - To support another file host, add it to `hosts.go`. Only use a host's ordinary public download. Anything that needs a login or captcha opens in the browser.
 - Go reports download progress with the `catalog-downloads` event. Events and `GetCatalogDownloads` can arrive out of order, so the renderer compares revisions.
+
+## iCloud Sync
+
+The checkbox in Settings → Apple Music brings the user's uploads from iCloud down to the app. The other direction is the ordinary sync button.
+
+- **It only reads from iCloud.** `icloud.Remote` has no method that changes anything, and must not get one. It only downloads files that the user uploaded, without copy protection. Never use the SDK's key, licence or decryption functions. Never log or show a download link: whoever has it can download the file.
+- `icloud_tracks` has every track of the account and is also the queue, so `SaveICloudChanges` can store Apple's revision before the downloads are done.
+- **An edit in Apple Music is a difference between `tags` (now) and `seen` (at the last update)**, never just a difference to the song, because the app writes some values differently. A song with `synced = 0` keeps its own values.
+- `markSynced` comes last in a transaction, or the triggers undo it and the song is pushed again.
+- A list that lacks many songs removes nothing (`tooManyGone`). A removed song's file goes to `removed/`.
+- A trigger records songs that the user deletes here in `icloud_deleted`, so they never come back.
+- All state is per account. The two directions never run at once: a push calls `Pause`, which interrupts the sync.
+- Go reports the status with the `icloud-sync` event. The renderer compares revisions, and doesn't refresh while a dialog or menu is open.
 
 ## Database & Migrations
 

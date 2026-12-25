@@ -1,6 +1,7 @@
 <script lang="ts">
 	import AppleAccount from '$lib/components/features/apple-account.svelte';
 	import * as Select from '$lib/components/ui/select/index.js';
+	import ICloudSyncSetting from './icloud-sync-setting.svelte';
 	import SettingCheckbox from './setting-checkbox.svelte';
 	import type { SettingsDraft, SettingsPanelProps } from './settings-panel';
 
@@ -40,4 +41,5 @@
 </SettingCheckbox>
 {#if draft.appleMusicMethod === 'sdk'}
 	<AppleAccount />
+	<ICloudSyncSetting />
 {/if}

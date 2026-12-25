@@ -41,6 +41,7 @@ svelte/vite.config.ts.timestamp-*
 
 # User uploads (dev mode: svelte/uploads/, production: user data directory)
 svelte/uploads/
+svelte/removed/
 
 # Apple sign-in (dev mode)
 svelte/apple-account/

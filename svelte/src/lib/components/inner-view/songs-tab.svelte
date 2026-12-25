@@ -31,7 +31,9 @@
 		const requestId = ++latestRequestId;
 		const nextPage = clampSongsPage(page, songsCount, songsPerPage);
 		const rows =
-			nextPage === 0 ? [] : await ipcActions.getSongsReadable(songsPerPage, nextPage * songsPerPage);
+			nextPage === 0
+				? []
+				: await ipcActions.getSongsReadable(songsPerPage, nextPage * songsPerPage);
 
 		if (requestId !== latestRequestId) {
 			return;
@@ -54,6 +56,7 @@
 	<DataTable
 		data={visibleSongs}
 		{columns}
+		getRowId={(song) => String(song.id)}
 		pageSize={songsPerPage}
 		pagination={{
 			pageIndex: currentPage,

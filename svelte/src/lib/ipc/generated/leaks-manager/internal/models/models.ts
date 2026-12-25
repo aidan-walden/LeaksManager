@@ -438,6 +438,68 @@ export interface ExtractedMetadata {
     "artwork": ArtworkData | null;
 }
 
+/**
+ * ICloudSyncState says what the sync from the iCloud Music Library is doing.
+ */
+export enum ICloudSyncState {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    ICloudSyncOff = "off",
+    ICloudSyncIdle = "idle",
+    ICloudSyncChecking = "checking",
+
+    /**
+     * Done of Total songs
+     */
+    ICloudSyncLoading = "loading",
+
+    /**
+     * tries again by itself
+     */
+    ICloudSyncFailed = "failed",
+
+    /**
+     * waits for a sign-in
+     */
+    ICloudSyncExpired = "expired",
+};
+
+export interface ICloudSyncStatus {
+    "signedIn": boolean;
+
+    /**
+     * for the account that is signed in
+     */
+    "enabled": boolean;
+    "state": ICloudSyncState;
+    "done": number;
+    "total": number;
+
+    /**
+     * songs that failed and will be tried again
+     */
+    "waiting": number;
+    "error": string | null;
+
+    /**
+     * Unix seconds
+     */
+    "syncedAt": number | null;
+
+    /**
+     * LibraryChanges counts the changes that the sync made to the library since the start.
+     */
+    "libraryChanges": number;
+
+    /**
+     * Revision grows with each status, because events can overtake a call's answer.
+     */
+    "revision": number;
+}
+
 export interface InitialData {
     "songs": SongReadable[] | null;
     "songsCount": number;

@@ -1119,17 +1119,3 @@ func TestPrivateAddressesAreRefused(t *testing.T) {
 	equal(t, "redirects", []error{redirect("http://example.com/"), redirect("https://accounts.google.com/x"), redirect("https://example.com/")},
 		[]error{errInsecureURL, errLoginPage, nil})
 }
-
-func TestSafeFilename(t *testing.T) {
-	for in, want := range map[string]string{
-		"Song (feat. Tam).mp3":   "Song (feat. Tam).flac",
-		"../../etc/passwd":       ".._.._etc_passwd.flac"[2:],
-		`C:\x\con?.wav`:          "C__x_con_.flac",
-		"a\x00b\u202egnp.mp3":    "abgnp.flac",
-		" . ":                    "song.flac",
-		"":                       "song.flac",
-		strings.Repeat("é", 200): strings.Repeat("é", 75) + ".flac",
-	} {
-		equal(t, in, safeFilename(in, ".flac"), want)
-	}
-}

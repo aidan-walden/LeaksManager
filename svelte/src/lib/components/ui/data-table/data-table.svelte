@@ -14,6 +14,8 @@
 		columns: ColumnDef<TData, TValue>[];
 		data: TData[];
 		pageSize?: number;
+		// Without it, an open dialog in a row moves on to another entry when the data shifts.
+		getRowId?: (entry: TData) => string;
 	} & (
 		| {
 				pagination?: undefined;
@@ -66,6 +68,9 @@
 		},
 		get columns() {
 			return props.columns;
+		},
+		get getRowId() {
+			return props.getRowId;
 		},
 		get manualPagination() {
 			return !!controlledPagination;
