@@ -315,6 +315,8 @@ type candidate struct {
 	url string
 	// These are the claims that make it one.
 	bitrate, longer, untagged, complete, newFile bool
+	failedAt                                     int64 // of knownResult
+	failures                                     int   // of storedUpgrade
 }
 
 const lengthMargin = 3 // seconds that a sheet's length can be off

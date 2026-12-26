@@ -178,7 +178,7 @@ func TestMonoNeedsHalfTheBitrate(t *testing.T) {
 
 func TestStereo(t *testing.T) {
 	t.Parallel()
-	middle, side, other := Mix(Beat(12, 14), Voice(12, 14), 0), Scale(Beat(13, 14), 0.4), Scale(Beat(14, 14), 0.4)
+	middle, side := Mix(Beat(12, 14), Voice(12, 14), 0), Scale(Beat(13, 14), 0.4)
 	minus := func(a []float32) []float32 { return Scale(a, -1) }
 	stereo := func(left, right []float32) *Track {
 		return load(t, StereoWAV(t, t.TempDir(), "song.wav", left, right))
@@ -194,7 +194,6 @@ func TestStereo(t *testing.T) {
 		{"one channel", track(t, middle), StereoLost},
 		{"both the same", stereo(middle, middle), StereoLost},
 		{"left only", stereo(left, Silence(14)), StereoLost},
-		{"something else on the sides", stereo(Mix(middle, other, 0), Mix(middle, minus(other), 0)), StereoOther},
 		{"wider", stereo(Mix(left, side, 0), Mix(right, minus(side), 0)), StereoOther},
 	} {
 		if c := compare(t, yours, test.theirs); c.Sameness != Same || c.Detail.Stereo != test.want {
@@ -203,6 +202,35 @@ func TestStereo(t *testing.T) {
 	}
 	if c := compare(t, track(t, middle), yours); c.Detail.Stereo != StereoGained || !c.Detail.YoursMono {
 		t.Errorf("yours is mono: %+v", c.Detail)
+	}
+}
+
+// What changed can be only on the sides, and only in a part of the song.
+func TestOtherSides(t *testing.T) {
+	t.Parallel()
+	middle, side := Mix(Beat(12, 24), Voice(12, 24), 0), Scale(Beat(13, 24), 0.4)
+	stereo := func(middle, side []float32, volume float32) *Track {
+		return load(t, StereoWAV(t, t.TempDir(), "song.wav", Scale(Mix(middle, side, 0), volume), Scale(Mix(middle, Scale(side, -1), 0), volume)))
+	}
+	yours := stereo(middle, side, 1)
+	info := Info{Codec: "MP3", Kbps: 320, Channels: 2, Rate: Rate}
+	for _, test := range []struct {
+		name   string
+		theirs *Track
+		want   bool
+	}{
+		{"quieter", stereo(middle, side, 0.5), false},
+		{"upside down", stereo(middle, side, -1), false},
+		{"something else on the sides", stereo(middle, Scale(Beat(14, 24), 0.4), 1), true},
+		{"new vocals on the sides, for a while", stereo(middle, Mix(side, Scale(Voice(14, 5), 0.4), 8), 1), true},
+		{"nothing on the sides, for a while", stereo(middle, append(append(Cut(side, 0, 10), Silence(3)...), Cut(side, 13, 24)...), 1), true},
+		{"narrower", stereo(middle, Scale(side, 0.8), 1), true},
+		{"swapped", stereo(middle, Scale(side, -1), 1), true},
+	} {
+		c := compare(t, yours, test.theirs)
+		if c.Sameness != Same || c.Detail.Stereo != StereoSame || c.Detail.OtherSides(info, info) != test.want {
+			t.Errorf("%s: %+v", test.name, c)
+		}
 	}
 }
 
@@ -256,7 +284,7 @@ func TestAbruptEnds(t *testing.T) {
 	song := Mix(Beat(15, 24), Voice(15, 24), 0)
 	full := track(t, song)
 	c := compare(t, track(t, Cut(song, 5.5, 19.4)), full)
-	if !c.CutStart || !c.CutEnd || !near(c.MissingStart, 5.5) || !near(c.MissingEnd, 4.6) {
+	if !c.CutOff || !near(c.MissingStart, 5.5) || !near(c.MissingEnd, 4.6) {
 		t.Errorf("cut off: %+v", c)
 	}
 	faded := append([]float32(nil), song...)
@@ -267,7 +295,7 @@ func TestAbruptEnds(t *testing.T) {
 	whole := append(append(Silence(0.3), faded...), Silence(0.3)...)
 	with := append(append(Voice(16, 4), whole...), Beat(17, 20)...)
 	c = compare(t, track(t, whole), track(t, with))
-	if c.Sameness != Same || c.CutStart || c.CutEnd || c.MissingStart < 3 || c.MissingEnd < 15 {
+	if c.Sameness != Same || c.CutOff || c.MissingStart < 3 || c.MissingEnd < 15 {
 		t.Errorf("talk before it and another song after it: %+v", c)
 	}
 }

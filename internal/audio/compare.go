@@ -51,10 +51,10 @@ type Comparison struct {
 	// isn't certain that they are the same recording up to that point.
 	MissingStart, MissingEnd float64 // from yours
 	ExtraStart, ExtraEnd     float64 // from theirs
-	// CutStart and CutEnd mean that yours stops in the middle of the sound. If not, what is
-	// missing may never have been a part of the song.
-	CutStart, CutEnd bool
-	Passages         []Passage
+	// CutOff means that yours stops in the middle of the sound. If not, what is missing at the
+	// end may never have been a part of the song. Nothing tells that for the start.
+	CutOff   bool
+	Passages []Passage
 	// Similarity is that of the typical second, and Matching the share of seconds that match.
 	Similarity, Matching float64
 	Detail               Detail // only for the Same
@@ -205,7 +205,7 @@ func (m *matcher) judge(all []segment, offset int) (c Comparison) {
 		return c
 	}
 	sync := clockwork{c.Offset, drift}
-	c.CutStart, c.CutEnd = m.cut(sync, yourStart, yourEnd)
+	c.CutOff = m.cutOff(sync, yourEnd)
 	c.Detail = m.detail(inside, sync, first, last)
 	c.explain(m.loudnessLine(sync, first, last))
 	return c
@@ -302,6 +302,7 @@ type segment struct {
 	gainYours  float64 // how much of theirs is in yours
 	gainTheirs float64 // how much of yours is in theirs
 	bass       float64 // the similarity below bands, or -1 without any sound there
+	inverted   bool    // One is the other upside down.
 }
 
 type matcher struct {
@@ -502,6 +503,7 @@ func (m *matcher) segment(yours, theirs []float32) (s segment) {
 			total += math.Abs(sum[0]) / math.Sqrt(sum[1]*sum[2])
 		}
 	}
+	s.inverted = both < 0
 	if counted > 0 {
 		s.similarity = total / counted
 	}

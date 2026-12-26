@@ -34,10 +34,11 @@ type Track struct {
 	Seconds float64
 	// low is what both channels share, at lowRate, and side what they don't. side is empty for
 	// a file with one channel.
-	low, side []float32
-	treble    []complex64 // from 4 to 12 kHz, moved down to zero, at trebleRate
-	frames    []frame     // every frameTime
-	spectra   []float32   // of levelMeter
+	low, side  []float32
+	treble     []complex64 // from 4 to 12 kHz, moved down to zero, at trebleRate
+	frames     []frame     // of what the channels share, every frameTime
+	sideFrames []frame
+	spectra    []float32 // of levelMeter
 }
 
 // Hash identifies the audio of a file: it stays the same whatever happens to the tags, and is
@@ -138,7 +139,7 @@ func Load(ctx context.Context, path string) (track *Track, err error) {
 		if len(track.treble) < trebleLength {
 			track.treble = treble.write(track.treble, mid[:n])
 		}
-		levels.write(mid[:n])
+		levels.write(mid[:n], side[:n])
 	}
 	if frames < format.SampleRate {
 		return nil, errors.New("the file has less than a second of audio")
@@ -149,7 +150,7 @@ func Load(ctx context.Context, path string) (track *Track, err error) {
 		track.side = sidepass.write(track.side, end)
 	}
 	track.Seconds = float64(frames) / float64(format.SampleRate)
-	track.frames, track.spectra = levels.frames, levels.spectra
+	track.frames, track.sideFrames, track.spectra = levels.frames, levels.sides, levels.spectra
 	return track, nil
 }
 

@@ -159,6 +159,43 @@ func oggPages(packet []byte) (out []byte) {
 	}
 }
 
+// plainFrame has a size that uses all bits, as before ID3v2.4.
+func plainFrame(id string, content []byte) []byte {
+	return append(append(binary.BigEndian.AppendUint32([]byte(id), uint32(len(content))), 0, 0), content...)
+}
+
+func TestCheckAllowsManyParts(t *testing.T) {
+	picture := append([]byte("\x00image/jpeg\x00\x03\x00"), make([]byte, 300<<10)...)
+	contents := []byte("toc\x00\x03\x08")
+	var chapters []byte
+	for i := range 8 {
+		name := []byte{'c', byte('0' + i), 0}
+		contents = append(contents, name...)
+		chapters = append(chapters, plainFrame("CHAP", bytes.Join([][]byte{name, make([]byte, 16), plainFrame("TIT2", []byte("\x00Chapter")), plainFrame("APIC", picture)}, nil))...)
+	}
+	contents = append(contents, append(plainFrame("TIT2", []byte("\x00Contents")), plainFrame("APIC", append(picture, make([]byte, 1<<20)...))...)...)
+	fragment := append(atom("moof", atom("mfhd", make([]byte, 8)), atom("traf", atom("tfhd", make([]byte, 8)), atom("tfdt", make([]byte, 8)), atom("trun", make([]byte, 8)))), atom("mdat", make([]byte, 4))...)
+	wav := append([]byte("RIFF\xFF\xFF\xFF\x7FWAVE"), riffChunk("fmt ", []byte("\x01\x00\x01\x00\x44\xAC\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00"))...)
+	m4a := sample(t, "aac.m4a")
+	for name, data := range map[string][]byte{
+		"chapters with pictures":       append(id3(3, append(plainFrame("CTOC", contents), chapters...)), sample(t, "mp3-64.mp3")...),
+		"a fragment for every packet":  append(m4a, bytes.Repeat(fragment, 15_000)...),
+		"the same, by another brand":   append(append(append(m4a[:8:8], "isom"...), m4a[12:]...), bytes.Repeat(fragment, 15_000)...),
+		"labels of an editor in a WAV": bytes.Join([][]byte{wav, riffChunk("LIST", append([]byte("adtl"), make([]byte, 2<<20)...)), riffChunk("data", make([]byte, 88_200))}, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := check(t, data); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	tiny := bytes.Repeat(plainFrame("TXXX", []byte("\x00a")), 200_000)
+	crafted := append(id3(3, plainFrame("CHAP", append(append([]byte("a\x00"), make([]byte, 16)...), tiny...))), sample(t, "mp3-64.mp3")...)
+	if err := check(t, crafted); !errors.Is(err, errOverfull) {
+		t.Errorf("a chapter with too many parts gave %v", err)
+	}
+}
+
 func TestCheckAllowsLargeCovers(t *testing.T) {
 	cover := bytes.Repeat([]byte("cover..."), 4<<20/8)
 	picture := append([]byte("\x00image/jpeg\x00\x03\x00"), cover...)

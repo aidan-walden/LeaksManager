@@ -9,6 +9,7 @@ require (
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/telesma-app/ctap v0.54.0
 	github.com/telesma-app/winhello v0.2.1
+	github.com/tetratelabs/wazero v1.11.1-0.20260428013916-2bbd517b7633
 	github.com/wailsapp/wails/v3 v3.2.0
 	go.senan.xyz/taglib v0.15.1
 	golang.org/x/net v0.65.0
@@ -31,7 +32,6 @@ require (
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/telesma-app/hid v0.15.1 // indirect
-	github.com/tetratelabs/wazero v1.11.1-0.20260428013916-2bbd517b7633 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/term v0.49.0 // indirect

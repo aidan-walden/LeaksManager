@@ -15,7 +15,7 @@ const (
 	StereoLost
 	// StereoGained is the same the other way round.
 	StereoGained
-	// StereoOther means that something else plays on the sides.
+	// StereoOther means that the sides are much louder or quieter, or lean to one side.
 	StereoOther
 )
 
@@ -32,6 +32,8 @@ type Detail struct {
 	// louder vocals. Wobble is how much that changes during the song.
 	Balance, Wobble, TrebleBalance, TrebleWobble float64
 	Stereo                                       Stereo
+	// Sides is what only one of the channels has, if there is enough of it to be heard.
+	Sides Sides
 	// Mono means that a file has nothing on the sides.
 	YoursMono, TheirsMono bool
 	// Edge is how much quieter theirs gets where the treble of yours ends, in dB. An encoder
@@ -39,10 +41,26 @@ type Detail struct {
 	Edge float64
 }
 
+// Sides compares what is on the left or on the right only, such as doubled vocals. Encoders
+// save a lot there, so OtherSides has its own limits.
+type Sides struct {
+	Weakest float64 // like that of Detail, or 1 if the sides are too quiet to tell
+	Width   float64 // how much louder the sides of theirs are next to its middle, in dB
+	Swapped bool    // left is right
+	// Jumps is how often one file is suddenly much louder on the sides, and Longest how many
+	// seconds that lasts at most.
+	Jumps   int
+	Longest float64
+}
+
 // clockwork turns a time in yours into the same moment in theirs, in seconds.
 type clockwork struct{ offset, drift float64 }
 
 func (c clockwork) theirs(at float64) float64 { return at*(1+c.drift) + c.offset }
+
+// lowest is the share of the seconds that may be worse than the weakest one. A change is often
+// only in a part of the song, so the usual second would hide it.
+const lowest = 0.05
 
 // detail looks closely at what both files play between two times of yours.
 func (m *matcher) detail(inside []segment, sync clockwork, from, to float64) (d Detail) {
@@ -53,7 +71,7 @@ func (m *matcher) detail(inside []segment, sync clockwork, from, to float64) (d 
 			bass = append(bass, s.bass)
 		}
 	}
-	d.Weakest, d.Bass = percentile(weakest, 0.05), 1
+	d.Weakest, d.Bass, d.Sides.Weakest = percentile(weakest, lowest), 1, 1
 	if len(bass)*4 > len(inside) {
 		d.Bass = percentile(bass, 0.1)
 	}
@@ -237,24 +255,45 @@ func (m *matcher) sides(d *Detail, sync clockwork, from, to float64) {
 	case math.Abs(yours-theirs) > 3, math.Abs(leanYours-leanTheirs) > 0.3:
 		d.Stereo = StereoOther
 	case min(yours, theirs) > -30:
-		// Encoders save a lot on the sides, so only something else entirely counts.
-		only := &matcher{yours: &Track{low: m.yours.side}, theirs: &Track{low: m.theirs.side}, fft: m.fft, u: m.u, c: m.c, x: m.x,
-			quietYours: max(silence(m.yours.side), m.quietYours*10), quietTheirs: max(silence(m.theirs.side), m.quietTheirs*10)}
-		var all []float64
-		for at := int(from * lowRate); at+segmentSize <= min(int(to*lowRate), len(m.yours.side)); at += segmentSize * 2 {
-			start := int(sync.theirs(float64(at)/lowRate) * lowRate)
-			if start < 0 || start+segmentSize > len(m.theirs.side) {
-				continue
-			}
-			a, b := m.yours.side[at:at+segmentSize], m.theirs.side[start:start+segmentSize]
-			if power(a) >= only.quietYours || power(b) >= only.quietTheirs {
-				all = append(all, only.segment(a, b).similarity)
-			}
+		d.Sides = m.compareSides(sync, from, to)
+		d.Sides.Width = theirs - yours
+	}
+}
+
+// compareSides does for the sides what judge and explain do for the middle.
+func (m *matcher) compareSides(sync clockwork, from, to float64) (s Sides) {
+	only := &matcher{yours: &Track{low: m.yours.side, frames: m.yours.sideFrames}, theirs: &Track{low: m.theirs.side, frames: m.theirs.sideFrames},
+		fft: m.fft, u: m.u, c: m.c, x: m.x,
+		quietYours: max(silence(m.yours.side), m.quietYours*10), quietTheirs: max(silence(m.theirs.side), m.quietTheirs*10)}
+	const quiet = 1e-3 // next to the middle
+	var all []float64
+	swapped := 0
+	for at := int(from * lowRate); at+segmentSize <= min(int(to*lowRate), len(m.yours.side)); at += segmentSize {
+		start := int(sync.theirs(float64(at)/lowRate) * lowRate)
+		if start < 0 || start+segmentSize > len(m.theirs.side) {
+			continue
 		}
-		if len(all) > 4 && percentile(all, 0.5) < 0.4 {
-			d.Stereo = StereoOther
+		a, b := m.yours.side[at:at+segmentSize], m.theirs.side[start:start+segmentSize]
+		middleA, middleB := m.yours.low[at:at+segmentSize], m.theirs.low[start:start+segmentSize]
+		if power(a) < max(only.quietYours, power(middleA)*quiet) && power(b) < max(only.quietTheirs, power(middleB)*quiet) {
+			continue
+		}
+		side := only.segment(a, b)
+		all = append(all, side.similarity)
+		// If both are upside down, nobody hears it.
+		if side.inverted != m.segment(middleA, middleB).inverted {
+			swapped++
 		}
 	}
+	s.Weakest = 1
+	if len(all) > 4 {
+		s.Weakest, s.Swapped = percentile(all, lowest), swapped*2 > len(all)
+	}
+	line := only.loudnessLine(sync, from, to)
+	for _, jump := range line.jumps() {
+		s.Jumps, s.Longest = s.Jumps+1, max(s.Longest, jump.Length)
+	}
+	return s
 }
 
 // loudnessLine is how loud both files are where the voices are, at every frame of the time
@@ -346,9 +385,10 @@ func (l *loudnessLine) rise(p Passage) (yours, theirs float64) {
 	return diff(l.yours), diff(l.theirs)
 }
 
-// cut reports whether yours begins or ends in the middle of the sound of theirs, instead of
-// where the song does.
-func (m *matcher) cut(sync clockwork, start, end float64) (atStart, atEnd bool) {
+// cutOff reports whether yours ends in the middle of the sound of theirs, instead of where the
+// song does. At the start that would prove nothing: many songs begin at full volume, and then
+// what comes before it can be talk.
+func (m *matcher) cutOff(sync clockwork, end float64) bool {
 	loud := func(low []float32, at float64) bool {
 		from := max(int(at*lowRate), 0)
 		to := min(from+lowRate/10, len(low))
@@ -356,7 +396,5 @@ func (m *matcher) cut(sync clockwork, start, end float64) (atStart, atEnd bool) 
 	}
 	// Two moments on each side, because a beat has gaps.
 	both := func(low []float32, at, step float64) bool { return loud(low, at) || loud(low, at+step) }
-	atStart = start < 0.15 && both(m.yours.low, start, 0.1) && both(m.theirs.low, sync.theirs(start)-0.15, -0.15)
-	atEnd = end > float64(len(m.yours.low))/lowRate-0.15 && both(m.yours.low, end-0.12, -0.1) && both(m.theirs.low, sync.theirs(end)+0.05, 0.15)
-	return atStart, atEnd
+	return end > float64(len(m.yours.low))/lowRate-0.15 && both(m.yours.low, end-0.12, -0.1) && both(m.theirs.low, sync.theirs(end)+0.05, 0.15)
 }

@@ -28,6 +28,12 @@
 				Only the audio changes. You can undo this for as long as the old file is there.
 			</AlertDialog.Description>
 		</AlertDialog.Header>
+		{#if upgrades.length > 1}
+			<p class="text-sm">
+				The app judged these by comparing the audio and can be wrong, so it’s worth listening to a
+				few first.
+			</p>
+		{/if}
 		{#if warnings.length > 0}
 			<ul class="list-disc space-y-2 pl-5 text-sm">
 				{#each warnings as warning (warning)}

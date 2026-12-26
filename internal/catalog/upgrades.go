@@ -35,8 +35,10 @@ const (
 	askAbove = 10
 	// freshFor is how long a stored tab is used without asking Google again.
 	freshFor = 10 * time.Minute
-	// maxCheckFailures of the hosts or the network in a row end a check.
-	maxCheckFailures = 5
+	// maxHostFailures in a row are a problem of the host, and a check leaves it alone then.
+	maxHostFailures = 5
+	// maxLinkFailures is after how many checks a link that only gives errors counts as dead.
+	maxLinkFailures = 3
 	// retryAfter is how long a link that is dead or has a broken file is left alone.
 	retryAfter     = 7 * 24 * time.Hour
 	defaultPause   = time.Second // between downloads, to go easy on the hosts
@@ -192,16 +194,54 @@ func (c *Catalog) checkUpgrades(ctx context.Context) error {
 	c.upgrades.update(func(s *models.UpgradeCheck) {
 		s.State, s.Done, s.Total, s.Files = models.UpgradeCheckDownload, 0, len(plans), files
 	})
-	failures := 0 // in a row
+	hosts := hostHealth{failures: map[string]int{}}
 	for i, plan := range plans {
 		c.upgrades.update(func(s *models.UpgradeCheck) { s.Done, s.Title = i, plan.song.Title })
-		if err := c.checkSong(ctx, plan, &failures); err != nil {
+		if err := c.checkSong(ctx, plan, &hosts); err != nil {
 			return err
 		}
 	}
 	c.upgrades.update(func(s *models.UpgradeCheck) { s.Done = len(plans) })
 	c.CleanUpgrades(ctx) // of songs that the user deleted meanwhile
-	return nil
+	return hosts.problem()
+}
+
+// hostHealth keeps a check from asking a host again and again that doesn't work, while it goes
+// on with the others.
+type hostHealth struct {
+	failures map[string]int // in a row
+	down     []string
+	why      []string
+}
+
+func (h *hostHealth) isDown(host string) bool { return slices.Contains(h.down, host) }
+
+func (h *hostHealth) note(host string, err error) {
+	switch h.failures[host]++; {
+	case errors.Is(err, errLimited):
+		h.down, h.why = append(h.down, host), append(h.why, host+" is limiting downloads right now")
+	case !isPassing(err):
+		h.failures[host] = 0
+	case h.failures[host] >= maxHostFailures:
+		h.down, h.why = append(h.down, host), append(h.why, host+" can't be reached or has a problem")
+	}
+}
+
+// problem says which files weren't checked, and why.
+func (h *hostHealth) problem() error {
+	if len(h.why) == 0 {
+		return nil
+	}
+	// The user reads this one as it is.
+	return fmt.Errorf("Not all files were checked: %s. Try again later.", strings.Join(h.why, ", and "))
+}
+
+func hostOf(link string) string {
+	u, err := url.Parse(link)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(u.Hostname(), "www.")
 }
 
 // refreshForUpgrades gets the latest version of the tabs with songs. One that can't be
@@ -302,18 +342,25 @@ func (c *Catalog) planUpgrades(ctx context.Context) ([]songPlan, error) {
 			result, ok := known[upgradeKey{s.ID, candidate.url}]
 			return ok && result.holds(s, candidate)
 		})
-		failed := func(candidate candidate) bool { return known[upgradeKey{s.ID, candidate.url}].failed }
-		slices.SortStableFunc(plan.candidates, func(a, b candidate) int { return compareBool(!failed(a), !failed(b)) })
+		for i := range plan.candidates {
+			plan.candidates[i].failedAt = known[upgradeKey{s.ID, plan.candidates[i].url}].failedAt
+		}
+		slices.SortStableFunc(plan.candidates, longestUntried)
 		switch {
 		case len(plan.candidates) == 0:
-		case failed(plan.candidates[0]): // They must not keep the check from the other songs.
+		case plan.candidates[0].failedAt > 0: // They must not keep the check from the other songs.
 			failedBefore = append(failedBefore, plan)
 		default:
 			plans = append(plans, plan)
 		}
 	}
+	slices.SortStableFunc(failedBefore, func(a, b songPlan) int { return longestUntried(a.candidates[0], b.candidates[0]) })
 	return append(plans, failedBefore...), nil
 }
+
+// longestUntried puts what failed last, and what failed lately after all others. So every link
+// gets its turn, even if some never work.
+func longestUntried(a, b candidate) int { return cmp.Compare(a.failedAt, b.failedAt) }
 
 // inspect reads how a stored file is encoded.
 func (c *Catalog) inspect(storedPath string) (file audioFile, err error) {
@@ -338,7 +385,7 @@ func (f *audioFile) load(ctx context.Context) error {
 }
 
 // checkSong downloads a song's candidates until one is certainly better.
-func (c *Catalog) checkSong(ctx context.Context, plan songPlan, failures *int) error {
+func (c *Catalog) checkSong(ctx context.Context, plan songPlan, hosts *hostHealth) error {
 	downloaded := 0
 	var browser, rest []candidate
 	best, err := c.earlierOffer(ctx, plan) // An earlier offer can still be the best one.
@@ -346,16 +393,30 @@ func (c *Catalog) checkSong(ctx context.Context, plan songPlan, failures *int) e
 		return err
 	}
 	confirmed := false
+	consider := func(upgrade *models.Upgrade) {
+		if upgrade != nil && (best == nil || better(*upgrade, *best)) {
+			best = upgrade
+		}
+	}
 	for _, candidate := range plan.candidates {
 		if !isDownloadable(candidate.url) {
 			browser = append(browser, candidate)
 			continue
 		}
-		if downloaded >= maxFilesPerSong || confirmed {
-			rest = append(rest, candidate)
+		host := hostOf(candidate.url)
+		if down := hosts.isDown(host); down || downloaded >= maxFilesPerSong || confirmed {
+			// An offer needs no download to be judged again.
+			kept, hasOffer, err := c.judgeAgain(ctx, &plan, candidate)
+			if err != nil {
+				return ignoreChanged(err)
+			}
+			consider(kept)
+			if !hasOffer && !down {
+				rest = append(rest, candidate)
+			}
 			continue
 		}
-		if downloaded++; downloaded > 1 || *failures > 0 {
+		if downloaded++; downloaded > 1 || hosts.failures[host] > 0 {
 			select {
 			case <-time.After(cmp.Or(c.upgrades.pause, defaultPause)):
 			case <-ctx.Done():
@@ -366,38 +427,35 @@ func (c *Catalog) checkSong(ctx context.Context, plan songPlan, failures *int) e
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case errors.Is(err, errLimited), storage.IsFull(err):
+		case storage.IsFull(err):
 			return err
 		case errors.Is(err, library.ErrSongChanged): // The next check looks at the song again.
 			return nil
 		case err != nil:
 			slog.WarnContext(ctx, "check an upgrade", "song", plan.song.ID, "url", candidate.url, "err", err)
+			kept, hasOffer, judgeErr := c.judgeAgain(ctx, &plan, candidate)
+			if judgeErr != nil {
+				return ignoreChanged(judgeErr)
+			}
+			consider(kept)
 			if errors.Is(err, errNeedsBrowser) {
-				browser = append(browser, candidate)
+				if !hasOffer {
+					browser = append(browser, candidate)
+				}
 				continue
 			}
 			c.upgrades.update(func(s *models.UpgradeCheck) { s.Failed++ })
-			_, isStatus := errors.AsType[statusError](err)
-			passing := isStatus || isNetworkError(err)
-			kept, saveErr := c.checkFailed(ctx, &plan, candidate, passing)
-			if saveErr != nil {
-				return saveErr
+			if !hasOffer {
+				if err := c.checkFailed(ctx, plan.song, candidate, err); err != nil {
+					return ignoreChanged(err)
+				}
 			}
-			if kept != nil && (best == nil || better(*kept, *best)) {
-				best = kept
-			}
-			if !passing {
-				*failures = 0
-			} else if *failures++; *failures >= maxCheckFailures {
-				return err
-			}
+			hosts.note(host, err)
 			continue
 		}
-		*failures = 0
+		hosts.failures[host] = 0
 		confirmed = confirmed || upgrade != nil && upgrade.Certainty == models.UpgradeConfirmed
-		if upgrade != nil && (best == nil || better(*upgrade, *best)) {
-			best = upgrade
-		}
+		consider(upgrade)
 	}
 	// A page for the user to open only helps if nothing else was found.
 	if best == nil && len(browser) > 0 {
@@ -425,32 +483,48 @@ func (c *Catalog) checkSong(ctx context.Context, plan songPlan, failures *int) e
 	return c.keepOnly(ctx, plan.song.ID, best.URL)
 }
 
-// checkFailed notes that a file couldn't be checked. An earlier offer of the same file still
-// has its copy, so that one is judged again, by what the sheet says now.
-func (c *Catalog) checkFailed(ctx context.Context, plan *songPlan, candidate candidate, passing bool) (*models.Upgrade, error) {
-	offers, err := c.storedOffers(ctx, `u.song_id = ? AND u.url = ?`, plan.song.ID, candidate.url)
+// isPassing reports whether a failure says nothing about the file.
+func isPassing(err error) bool {
+	_, isStatus := errors.AsType[statusError](err)
+	return isStatus || isNetworkError(err) || errors.Is(err, errLimited)
+}
+
+// checkFailed notes that a file couldn't be checked, so that the next check tries it again, or
+// leaves it alone for some days.
+func (c *Catalog) checkFailed(ctx context.Context, s library.UpgradeSong, candidate candidate, reason error) error {
+	err := c.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT data ->> '$.Failures' FROM song_upgrades WHERE song_id = ? AND url = ?), 0)`,
+		s.ID, candidate.url).Scan(&candidate.failures)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(offers) == 0 || offers[0].Theirs.Path == nil {
-		state := "dead"
-		if passing {
-			state = "failed"
-		}
-		return nil, ignoreChanged(c.saveUpgrade(ctx, plan.song, candidate, state, nil))
+	if _, isStatus := errors.AsType[statusError](reason); isStatus {
+		candidate.failures++
+	}
+	state := "dead"
+	if isPassing(reason) && candidate.failures < maxLinkFailures {
+		state = "failed"
+	}
+	return c.saveUpgrade(ctx, s, candidate, state, nil)
+}
+
+// judgeAgain is for a file that can't or needn't be downloaded. An earlier offer of it still has
+// its copy, so that one is judged by what the sheet says now.
+func (c *Catalog) judgeAgain(ctx context.Context, plan *songPlan, candidate candidate) (upgrade *models.Upgrade, hasOffer bool, err error) {
+	offers, err := c.storedOffers(ctx, `u.song_id = ? AND u.url = ?`, plan.song.ID, candidate.url)
+	if err != nil || len(offers) == 0 || offers[0].Theirs.Path == nil {
+		return nil, false, err
 	}
 	kept, err := c.copyOffer(offers[0])
 	if err == nil {
-		var upgrade *models.Upgrade
 		if upgrade, _, err = c.examine(ctx, plan, candidate, kept); err == nil {
-			return upgrade, nil
+			return upgrade, true, nil
 		}
 	}
 	if ctx.Err() != nil || errors.Is(err, library.ErrSongChanged) || storage.IsFull(err) {
-		return nil, ignoreChanged(err)
+		return nil, true, err
 	}
 	slog.WarnContext(ctx, "judge an upgrade again", "song", plan.song.ID, "err", err)
-	return &offers[0].Upgrade, nil
+	return &offers[0].Upgrade, true, nil
 }
 
 // copyOffer returns a temporary copy of an offer's file, for examine.
@@ -575,13 +649,9 @@ func (c *Catalog) examine(ctx context.Context, plan *songPlan, candidate candida
 }
 
 func (c *Catalog) newUpgrade(plan songPlan, candidate candidate) models.Upgrade {
-	host := ""
-	if u, err := url.Parse(candidate.url); err == nil {
-		host = strings.TrimPrefix(u.Hostname(), "www.")
-	}
 	return models.Upgrade{SongID: plan.song.ID, Reasons: []string{}, Drawbacks: []string{}, Notes: []string{},
 		Yours: plan.yours.describe(plan.song.Path), SheetTitle: candidate.entry.song.Title, SheetName: candidate.entry.source.title,
-		URL: candidate.url, Host: host}
+		URL: candidate.url, Host: hostOf(candidate.url)}
 }
 
 // --- Stored results ---
@@ -600,10 +670,10 @@ func fingerprint(songPath string, c candidate) string {
 // knownResult is what an earlier check found out about a file.
 type knownResult struct {
 	fingerprint string
-	failed      bool // It couldn't be checked.
-	left        bool // It isn't worth another try yet.
-	skipped     bool // It wasn't looked at.
-	hasOffer    bool // The song has one, so that it needs no other.
+	failedAt    int64 // when it couldn't be checked, in milliseconds, or 0
+	left        bool  // It isn't worth another try yet.
+	skipped     bool  // It wasn't looked at.
+	hasOffer    bool  // The song has one, so that it needs no other.
 }
 
 // holds reports whether there is nothing to find out again.
@@ -611,17 +681,17 @@ func (k knownResult) holds(s library.UpgradeSong, candidate candidate) bool {
 	switch {
 	case k.left:
 		return true
-	case k.failed, k.skipped && !k.hasOffer:
+	case k.failedAt > 0, k.skipped && !k.hasOffer:
 		return false
 	}
 	return k.fingerprint == fingerprint(s.Path, candidate)
 }
 
 func (c *Catalog) knownUpgrades(ctx context.Context) (map[upgradeKey]knownResult, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT song_id, url, fingerprint, state IN ('failed', 'dead'), state = 'dead' AND checked_at > ?, state = 'skipped',
+	rows, err := c.db.QueryContext(ctx, `SELECT song_id, url, fingerprint, iif(state IN ('failed', 'dead'), checked_at, 0), state = 'dead' AND checked_at > ?, state = 'skipped',
 		EXISTS (SELECT 1 FROM song_upgrades o JOIN songs s ON s.id = o.song_id WHERE o.song_id = u.song_id AND o.state = 'offer' AND o.dismissed = 0
 			AND o.data ->> '$.yours.path' = s.filepath)
-		FROM song_upgrades u`, time.Now().Add(-retryAfter).Unix())
+		FROM song_upgrades u`, time.Now().Add(-retryAfter).UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -630,7 +700,7 @@ func (c *Catalog) knownUpgrades(ctx context.Context) (map[upgradeKey]knownResult
 	for rows.Next() {
 		var key upgradeKey
 		var result knownResult
-		if err := rows.Scan(&key.songID, &key.url, &result.fingerprint, &result.failed, &result.left, &result.skipped, &result.hasOffer); err != nil {
+		if err := rows.Scan(&key.songID, &key.url, &result.fingerprint, &result.failedAt, &result.left, &result.skipped, &result.hasOffer); err != nil {
 			return nil, err
 		}
 		known[key] = result
@@ -644,6 +714,10 @@ type storedUpgrade struct {
 	Origin library.CatalogOrigin
 	// SongName is the name that the song had. Under another one it can be another version.
 	SongName string
+	// Unlisted means that the sheet no longer has the file.
+	Unlisted bool
+	// Failures is how many checks in a row got an error from the host for this link.
+	Failures int
 }
 
 // nameOf returns what tells a song of the library apart from others.
@@ -667,7 +741,7 @@ func (c *Catalog) saveUpgrade(ctx context.Context, s library.UpgradeSong, candid
 // saveUpgradeLocked is saveUpgrade for a caller that holds work.
 func (c *Catalog) saveUpgradeLocked(ctx context.Context, s library.UpgradeSong, candidate candidate, state string, upgrade *models.Upgrade) error {
 	stored := storedUpgrade{Origin: library.CatalogOrigin{SpreadsheetID: candidate.entry.source.spreadsheetID,
-		SongKey: candidate.entry.song.Key, URL: candidate.url, Claims: candidate.entry.song.claims()}, SongName: nameOf(s)}
+		SongKey: candidate.entry.song.Key, URL: candidate.url, Claims: candidate.entry.song.claims()}, SongName: nameOf(s), Failures: candidate.failures}
 	var file *string
 	if upgrade != nil {
 		stored.Upgrade, file = *upgrade, upgrade.Theirs.Path
@@ -683,7 +757,7 @@ func (c *Catalog) saveUpgradeLocked(ctx context.Context, s library.UpgradeSong, 
 	result, err := c.db.ExecContext(ctx, `INSERT INTO song_upgrades (song_id, url, fingerprint, state, file, data, checked_at)
 		SELECT id, ?2, ?3, ?4, ?5, ?6, ?8 FROM songs WHERE id = ?1 AND filepath = ?7
 		ON CONFLICT (song_id, url) DO UPDATE SET fingerprint = ?3, state = ?4, file = ?5, data = ?6, checked_at = ?8, dismissed = 0`,
-		s.ID, candidate.url, fingerprint(s.Path, candidate), state, file, string(data), s.Path, time.Now().Unix())
+		s.ID, candidate.url, fingerprint(s.Path, candidate), state, file, string(data), s.Path, time.Now().UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -770,7 +844,8 @@ func (c *Catalog) CleanUpgrades(ctx context.Context) {
 
 type offer struct {
 	storedUpgrade
-	songPath string // that it was compared with
+	songPath    string // that it was compared with
+	fingerprint string
 }
 
 const (
@@ -816,18 +891,21 @@ func (c *Catalog) reviewOffers(ctx context.Context, index entryIndex, songs []li
 		if err != nil {
 			continue // The check skips the song too.
 		}
-		if slices.ContainsFunc(candidates(s, yours.info, index.find(s)), func(c candidate) bool { return linkID(c.url) == linkID(o.URL) }) {
-			continue // If the sheet says something else about it now, the check looks at it again.
+		all := candidates(s, yours.info, index.find(s))
+		i := slices.IndexFunc(all, func(c candidate) bool { return linkID(c.url) == linkID(o.URL) })
+		name, unlisted := o.SongName, i < 0
+		// Under its new name the song still fits, and nothing else changed. Otherwise the check
+		// looks at it again.
+		if i >= 0 && o.fingerprint == fingerprint(s.Path, all[i]) {
+			name = nameOf(s)
 		}
-		if listed[linkID(o.URL)] || o.Theirs.Path == nil { // It is another song or a worse file now.
+		switch {
+		case unlisted && (listed[linkID(o.URL)] || o.Theirs.Path == nil): // It is another song or a worse file now.
 			err = c.retire(ctx, `id = ?`, `state = 'skipped'`, o.ID)
-		} else if !slices.Contains(o.Notes, noteUnlisted) {
-			doubt(&o.Upgrade, noteUnlisted)
-			var data []byte
-			if data, err = json.Marshal(o.storedUpgrade); err == nil {
-				_, err = c.db.ExecContext(ctx, `UPDATE song_upgrades SET data = ?, fingerprint = '' WHERE id = ?`, string(data), o.ID)
-			}
-		} else {
+		case unlisted != o.Unlisted || name != o.SongName:
+			_, err = c.db.ExecContext(ctx, `UPDATE song_upgrades SET data = json_set(data, '$.Unlisted', json(?), '$.SongName', ?) WHERE id = ?`,
+				fmt.Sprint(unlisted), name, o.ID)
+		default:
 			continue
 		}
 		if err != nil {
@@ -860,7 +938,7 @@ func (c *Catalog) reviewAfterRefresh(ctx context.Context) {
 
 // storedOffers returns the offers that still hold: for songs that have the same file.
 func (c *Catalog) storedOffers(ctx context.Context, where string, args ...any) ([]offer, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT u.id, u.data, s.filepath FROM song_upgrades u JOIN songs s ON s.id = u.song_id
+	rows, err := c.db.QueryContext(ctx, `SELECT u.id, u.data, s.filepath, u.fingerprint FROM song_upgrades u JOIN songs s ON s.id = u.song_id
 		WHERE u.state = 'offer' AND u.dismissed = 0 AND u.data ->> '$.yours.path' = s.filepath AND `+where+` ORDER BY u.id`, args...)
 	if err != nil {
 		return nil, err
@@ -871,13 +949,16 @@ func (c *Catalog) storedOffers(ctx context.Context, where string, args ...any) (
 		var o offer
 		var id int64
 		var data string
-		if err := rows.Scan(&id, &data, &o.songPath); err != nil {
+		if err := rows.Scan(&id, &data, &o.songPath, &o.fingerprint); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(data), &o.storedUpgrade); err != nil {
 			return nil, err
 		}
 		o.ID = id
+		if o.Unlisted {
+			doubt(&o.Upgrade, noteUnlisted)
+		}
 		offers = append(offers, o)
 	}
 	return offers, rows.Err()

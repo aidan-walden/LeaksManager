@@ -3,6 +3,7 @@ package audio
 import (
 	"math"
 	"math/bits"
+	"math/cmplx"
 	"slices"
 )
 
@@ -30,9 +31,11 @@ type levelMeter struct {
 	size    int
 	fft     *fft
 	work    []complex128
-	mid     []float32 // the samples from start on
+	mid     []float32 // the samples from start on, and those of the sides
+	side    []float32
 	start   int
 	frames  []frame
+	sides   []frame
 	spectra []float32 // spectrumBands for every spectrumGap-th frame, in dB
 }
 
@@ -49,50 +52,55 @@ func (m *levelMeter) at(frame int) int {
 	return int(math.Round(float64(frame) * frameTime * float64(m.rate)))
 }
 
-func (m *levelMeter) write(mid []float32) {
-	m.mid = append(m.mid, mid...)
+func (m *levelMeter) write(mid, side []float32) {
+	m.mid, m.side = append(m.mid, mid...), append(m.side, side...)
 	for {
 		from := m.at(len(m.frames)) - m.start
 		if from+m.size > len(m.mid) {
 			break
 		}
-		m.measure(m.mid[from : from+m.size])
+		m.measure(m.mid[from:from+m.size], m.side[from:from+m.size])
 	}
 	if done := min(m.at(len(m.frames))-m.start, len(m.mid)); done > 1<<16 {
-		m.mid = append(m.mid[:0], m.mid[done:]...)
+		m.mid, m.side = append(m.mid[:0], m.mid[done:]...), append(m.side[:0], m.side[done:]...)
 		m.start += done
 	}
 }
 
-func (m *levelMeter) measure(mid []float32) {
+func (m *levelMeter) measure(mid, side []float32) {
+	// One transform does both, because each of them only fills half of it.
 	for i := range mid {
-		m.work[i] = complex(float64(mid[i])*m.fft.window[i], 0)
+		m.work[i] = complex(float64(mid[i])*m.fft.window[i], float64(side[i])*m.fft.window[i])
 	}
 	m.fft.transform(m.work)
 	scale := 1 / (0.375 * float64(m.size) * float64(m.size)) // The power of a loud sine is about 1/2.
-	power := func(i int) float64 {
-		return 2 * (real(m.work[i])*real(m.work[i]) + imag(m.work[i])*imag(m.work[i])) * scale
+	power := func(i int) (ofMid, ofSide float64) {
+		a, b := m.work[i], cmplx.Conj(m.work[(m.size-i)%m.size])
+		both, rest := (a+b)/2, (a-b)/2
+		return 2 * (real(both)*real(both) + imag(both)*imag(both)) * scale, 2 * (real(rest)*real(rest) + imag(rest)*imag(rest)) * scale
 	}
 	bin := func(hz int) int { return min(max(hz*m.size/m.rate, 1), m.size/2) }
-	var f frame
+	var ofMid, ofSide frame
 	for b, band := range levelBands {
-		sum := 0.0
+		sumMid, sumSide := 0.0, 0.0
 		for i := bin(band.from); i < bin(band.to); i++ {
-			sum += power(i)
+			u, v := power(i)
+			sumMid, sumSide = sumMid+u, sumSide+v
 		}
-		f[b] = float32(sum)
+		ofMid[b], ofSide[b] = float32(sumMid), float32(sumSide)
 	}
 	if len(m.frames)%spectrumGap == 0 {
 		for band := range spectrumBands {
 			from, to := bin(band*spectrumStep), bin((band+1)*spectrumStep)
 			sum := 0.0
 			for i := from; i < to; i++ {
-				sum += power(i)
+				u, _ := power(i)
+				sum += u
 			}
 			m.spectra = append(m.spectra, float32(max(decibels(sum/float64(max(to-from, 1))*spectrumStep*float64(m.size)/float64(m.rate)), quietest)))
 		}
 	}
-	m.frames = append(m.frames, f)
+	m.frames, m.sides = append(m.frames, ofMid), append(m.sides, ofSide)
 }
 
 func decibels(power float64) float64 { return 10 * math.Log10(power+1e-20) }

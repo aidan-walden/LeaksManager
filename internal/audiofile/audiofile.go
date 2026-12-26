@@ -91,7 +91,7 @@ func hasVideoTrack(f file) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	r := &mp4box.Reader{R: f, Size: size, Left: maxParts}
+	r := &mp4box.Reader{R: f, Size: size, Left: maxBoxes}
 	top, err := r.Find(mp4box.Box{End: size})
 	moov, ok := top["moov"]
 	if !ok {

@@ -1,5 +1,7 @@
 package audio
 
+import "math"
+
 // Info is what a file is encoded as.
 type Info struct {
 	Codec    string // "MP3", "AAC", "FLAC", …
@@ -156,6 +158,23 @@ func (d Detail) OtherMix(yours, theirs Info) bool {
 	return d.Weakest < weakest || d.Bass < bass || max(d.Balance, d.Wobble) > level || max(d.TrebleBalance, d.TrebleWobble) > treble ||
 		d.Treble[0] > 0 && d.Treble[0] < match
 }
+
+// OtherSides reports whether something else plays on the left or on the right.
+func (d Detail) OtherSides(yours, theirs Info) bool {
+	weakest, width, jumps := 0.4, 2.5, 6
+	switch kbps := min(yours.kbps(), theirs.kbps()); { // Below 192 kbps little is left as it was.
+	case kbps >= 190:
+		weakest, width, jumps = 0.88, 1, 4
+	case kbps >= 120:
+		weakest, width, jumps = 0.55, 1, 4
+	}
+	s := d.Sides
+	return d.Stereo == StereoOther || s.Weakest < weakest || math.Abs(s.Width) > width || s.Swapped || s.Jumps >= jumps || s.Longest >= 1
+}
+
+// SoundsAsGood reports whether theirs has all of the treble of yours. Only two copies of one
+// original at a high bitrate do, or a copy of yours: a conversion loses some of it.
+func (d Detail) SoundsAsGood() bool { return d.Treble[0] >= 0.995 && d.Treble[1] >= 0.988 }
 
 func (i Info) kbps() int {
 	if i.Lossless {

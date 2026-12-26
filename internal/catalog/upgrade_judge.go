@@ -104,32 +104,34 @@ func judge(c candidate, yours, theirs *audioFile, compared audio.Comparison) (v 
 			v.drawbacks = append(v.drawbacks, "Lower quality: "+higher)
 		}
 	}
-	switch d.Stereo {
-	case audio.StereoLost:
+	// If yours is cut or has a tag, the other one can still be a copy of a worse file.
+	if (quality == audio.QualitySame || quality == audio.QualityCopy) && compared.Sameness == audio.Same && !d.SoundsAsGood() {
+		unsure("The app can't tell whether the new file sounds as good as yours")
+	}
+	switch {
+	case d.Stereo == audio.StereoLost:
 		v.drawbacks = append(v.drawbacks, "The new file isn't in stereo, and yours is")
-	case audio.StereoGained:
+	case d.Stereo == audio.StereoGained:
 		v.reasons = append(v.reasons, "The new file is in stereo, and yours isn't")
 		unsure("Stereo can also be added afterwards")
-	case audio.StereoOther:
+	case compared.Sameness == audio.Same && d.OtherSides(yours.info, theirs.info):
 		unsure("The left and right sides sound different. It can be another mix")
 	}
 
 	// More music isn't always more of the song: it can be an intro, talk or the next one.
-	fits := c.fitsSheet(yours, theirs)
-	for _, part := range []struct {
-		length  float64
-		cut     bool
-		missing string
-		more    string
-	}{{compared.MissingStart, compared.CutStart, "first", "start"}, {compared.MissingEnd, compared.CutEnd, "last", "end"}} {
-		switch {
-		case part.length == 0:
-		case part.cut && fits:
-			v.reasons = append(v.reasons, fmt.Sprintf("Yours is missing the %s %s", part.missing, inSeconds(part.length)))
-		default:
-			v.reasons = append(v.reasons, fmt.Sprintf("The new file has %s more at the %s", aFewSeconds(part.length), part.more))
-			unsure(fmt.Sprintf("What is new at the %s may not belong to the song", part.more))
-		}
+	more := func(length float64, where string) {
+		v.reasons = append(v.reasons, fmt.Sprintf("The new file has %s more at the %s", aFewSeconds(length), where))
+		unsure(fmt.Sprintf("What is new at the %s may not belong to the song", where))
+	}
+	if compared.MissingStart > 0 {
+		more(compared.MissingStart, "start")
+	}
+	switch {
+	case compared.MissingEnd == 0:
+	case compared.CutOff && c.fitsSheet(yours, theirs):
+		v.reasons = append(v.reasons, "Yours is missing the last "+inSeconds(compared.MissingEnd))
+	default:
+		more(compared.MissingEnd, "end")
 	}
 	if compared.ExtraStart > 0 {
 		v.drawbacks = append(v.drawbacks, fmt.Sprintf("The new file is missing the first %s", inSeconds(compared.ExtraStart)))

@@ -10,17 +10,20 @@ import (
 )
 
 // TagLib builds an object for every box, frame, block, comment and value. A download of a few
-// megabytes that has nothing else in it takes minutes and gigabytes, and nothing can stop
-// that. So the parts are counted first. Songs have a few dozen, and only covers are large.
+// megabytes that has nothing else in it takes a lot of time and memory, until the limits in
+// internal/metadata stop it. The usual ones are found here first, by counting the parts. It
+// doesn't matter if a crafted file gets around that. Songs have a few dozen, and only covers
+// are large.
 const (
 	maxParts     = 20_000
+	maxBoxes     = 1_000_000 // Some M4A files have several for every packet of audio.
 	maxTextBytes = 1 << 20
 	maxTagBytes  = 256 << 20 // with covers
 )
 
 var errOverfull = errors.New("the file has far too many tags in it")
 
-// checkParts refuses a file that TagLib would choke on. It doesn't look for other damage.
+// checkParts refuses a file with far too many parts. It doesn't look for other damage.
 func checkParts(f io.ReaderAt, size int64, ext string) error {
 	c := &partCounter{f: f, size: size}
 	switch ext {
@@ -78,7 +81,7 @@ var mp4Containers = map[string]int64{"moov": 0, "udta": 0, "mdia": 0, "meta": 4,
 	"minf": 0, "moof": 0, "traf": 0, "trak": 0, "stsd": 8}
 
 func (c *partCounter) mp4() error {
-	r := &mp4box.Reader{R: c.f, Size: c.size, Left: maxParts}
+	r := &mp4box.Reader{R: c.f, Size: c.size, Left: maxBoxes}
 	err := c.boxes(r, mp4box.Box{End: c.size}, 0)
 	if r.Left < 0 {
 		return errOverfull
@@ -102,10 +105,13 @@ func (c *partCounter) boxes(r *mp4box.Reader, parent mp4box.Box, depth int) erro
 		}
 		skip, container := mp4Containers[child.Kind]
 		if parent.Kind == "ilst" { // a tag, which has its values in it
-			if skip, container = 0, true; child.Kind != "covr" {
-				if err := c.add(child.Size()); err != nil {
-					return err
-				}
+			skip, container = 0, true
+			text := child.Size()
+			if child.Kind == "covr" {
+				text = 0
+			}
+			if err := c.add(text); err != nil {
+				return err
 			}
 		}
 		if container {
@@ -179,10 +185,15 @@ func (c *partCounter) frames(tag []byte, at int, version byte, depth int) error 
 		switch id {
 		case "APIC", "PIC", "GEOB", "PRIV", "MCDI", "UFID":
 			text = 0
-		case "CHAP", "CTOC": // They have frames in them, after a few fields.
-			if depth > 0 {
+		case "CHAP", "CTOC": // They have frames in them, which can be pictures.
+			if depth > 8 {
 				return errOverfull
 			}
+			fields := chapterFields(id, content)
+			if err := c.frames(content, fields, version, depth+1); err != nil {
+				return err
+			}
+			text = int64(fields)
 		}
 		if err := c.add(text); err != nil {
 			return err
@@ -190,6 +201,19 @@ func (c *partCounter) frames(tag []byte, at int, version byte, depth int) error 
 		at += head + size
 	}
 	return nil
+}
+
+// chapterFields returns how much comes before the frames in a chapter or a table of contents.
+func chapterFields(id string, content []byte) int {
+	at := bytes.IndexByte(content, 0) + 1 // after its name
+	if id == "CHAP" {
+		at += 16 // when it starts and ends
+	} else if at += 2; at <= len(content) { // flags, and how many names follow
+		for range content[at-1] {
+			at += bytes.IndexByte(content[min(at, len(content)):], 0) + 1
+		}
+	}
+	return min(at, len(content))
 }
 
 func frameAt(tag []byte, at int) bool {
@@ -367,7 +391,13 @@ func (c *partCounter) riff(big bool) error {
 			if err := c.id3(offset+8, offset+8+size); err != nil {
 				return err
 			}
-		case "LIST", "NAME", "AUTH", "(c) ", "ANNO", "COMT":
+		case "LIST": // Only one kind has tags in it.
+			if kind, err := c.read(offset+8, 4); err != nil {
+				return err
+			} else if string(kind) == "INFO" {
+				text = min(size, c.size)
+			}
+		case "NAME", "AUTH", "(c) ", "ANNO", "COMT":
 			text = min(size, c.size)
 		}
 		if err := c.add(text); err != nil {
