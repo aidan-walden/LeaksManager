@@ -42,6 +42,7 @@ type unreliableApple struct {
 
 	onDelete func(cloudIDs []uint32)  // before each deletion
 	sending  []cloudlibrary.TrackEdit // on their way to Apple
+	answered map[string]bool          // the tracks whose upload got an answer
 }
 
 // overtaken reports whether the app is just sending this field of a track. An edit of the user that
@@ -74,6 +75,9 @@ func (a *unreliableApple) Upload(ctx context.Context, req cloudlibrary.UploadReq
 	result, err := a.fakeApple.Upload(ctx, req)
 	if failure == "answer" {
 		return nil, errNoAnswer
+	}
+	if err == nil {
+		a.answered[result.UniversalID] = true
 	}
 	return result, err
 }
@@ -195,6 +199,11 @@ type randomRun struct {
 	had           map[int64]map[string]bool // all the audio that a song ever had here
 	untold        map[int64]string          // the latest audio of a song, if it is new and no push began since. It never was the song's in iCloud.
 	hashes        map[string]string         // from the hash of a file to that of its audio
+
+	// For the rule that a track that was only found by its name is never replaced because of its sound.
+	seen      map[int64]bool  // songs
+	importOf  map[string]bool // the tracks that the sync made a song from
+	uploadsOf map[string]bool // unreliableApple.answered of all accounts
 }
 
 func (r *randomRun) note(format string, args ...any) {
@@ -378,9 +387,11 @@ func (r *randomRun) editThere(when string) {
 
 func (r *randomRun) step() {
 	if r.strangers && r.IntN(3) > 0 {
-		switch r.IntN(4) {
+		switch r.IntN(5) {
 		case 0:
 			r.addStrangers()
+		case 3:
+			r.convert()
 		case 1, 2:
 			if song, ok := r.pickOne(true); ok && r.IntN(5) > 0 {
 				r.swapSong("", song)
@@ -452,6 +463,7 @@ func (r *randomRun) step() {
 		r.must(r.lib.EnableICloudSync(r.t.Context(), "a", false))
 		r.forgetStatuses()
 		clear(r.untold)
+		r.seeImports()
 		_, err := r.SyncSongsToAppleMusic(r.t.Context())
 		r.must(err)
 		for status := range r.statuses { // Otherwise two runs follow, and pull waits for only one.
@@ -689,6 +701,8 @@ func (r *randomRun) checkDeletion(cloudIDs []uint32) {
 			r.broken = append(r.broken, "deleted track "+id+" without a replacement")
 		} else if !r.hadRecording(songID, r.audioThere(r.apple.tracks[i])) {
 			r.broken = append(r.broken, fmt.Sprintf("deleted track %s, whose audio song %d never had", id, songID))
+		} else if !r.had[songID][r.audioThere(r.apple.tracks[i])] && !r.importOf[id] && !r.uploadsOf[id] {
+			r.broken = append(r.broken, fmt.Sprintf("deleted track %s, which only sounds like song %d and was found by its name", id, songID))
 		} else if state != "linked" || !slices.Contains(r.apple.downloads, songTrack) || r.apple.track(songTrack).CloudID == 0 {
 			r.broken = append(r.broken, fmt.Sprintf("deleted track %s of a replacement that is %s, with the unverified track %s", id, state, songTrack))
 		}
@@ -717,8 +731,19 @@ func (r *randomRun) swap(when string) {
 	}
 }
 
+// seeImports notes the songs that the sync made since the last push. Only a push links them to others.
+func (r *randomRun) seeImports() {
+	for _, song := range r.songs() {
+		if !r.seen[song.ID] && !r.ownSongs[song.ID] && song.ICloudID != nil {
+			r.importOf[*song.ICloudID] = true
+		}
+		r.seen[song.ID] = true
+	}
+}
+
 func (r *randomRun) push() models.SyncResult {
 	clear(r.untold)
+	r.seeImports()
 	defer clear(r.untold) // Another swap can have come in between.
 	result := r.syncedApp.push()
 	conn, _, err := openLibrary()
@@ -768,6 +793,27 @@ func (r *randomRun) swapSong(when string, song models.SongReadable) {
 		r.untold[song.ID] = now
 	}
 	r.must(r.lib.ReplaceAudio(context.Background(), song.ID, song.Filepath, file, nil))
+}
+
+// convert is Apple giving the track of a strange song another encode of the same recording.
+func (r *randomRun) convert() {
+	song, ok := r.pickOne(true)
+	if !ok || song.ICloudID == nil {
+		return
+	}
+	track := r.apple.track(*song.ICloudID)
+	if track.CloudID == 0 || r.recording(r.audioThere(track)) != "a" {
+		return
+	}
+	for _, file := range []string{betterSong, convertedSong, otherSong} {
+		data := testFile(r.t, file)
+		if h := r.audioHash(data); r.had[song.ID][h] || h == r.audioThere(track) {
+			continue
+		}
+		r.note("Apple converts track %s of strange song %d to %s", track.UniversalID, song.ID, file)
+		r.apple.set(func() { r.apple.audio[track.CloudID] = data })
+		return
+	}
 }
 
 func (r *randomRun) hear(songID int64, relPath string) {
@@ -1204,7 +1250,7 @@ func (r *randomRun) signIn(apple *unreliableApple) {
 	r.icloudSync.Close()
 	r.forgetStatuses()
 	r.apple = apple
-	apple.onDelete = r.checkDeletion
+	apple.onDelete, apple.answered = r.checkDeletion, r.uploadsOf
 	r.syncedApp.apple.Store(apple.fakeApple)
 	options := r.icloudSync.Options
 	options.Open = func() (icloudsync.Remote, error) { return apple, nil }
@@ -1227,7 +1273,8 @@ func newRandomRun(t *testing.T, seed uint64) *randomRun {
 		artistIDs: map[string]int64{}, producerIDs: map[string]int64{}, ownSongs: map[int64]bool{},
 		strays: map[string]bool{}, editedNew: map[int64]fieldKey{}, removed: map[int64]bool{},
 		deletedHere: map[string]bool{}, deletedThere: map[int64]bool{}, gone: map[int64]bool{}, strangers: seed%5 == 0,
-		strange: map[int64]bool{}, unseen: map[int64]bool{}, strangeTracks: map[string]bool{}, original: map[int64]string{}, had: map[int64]map[string]bool{}, untold: map[int64]string{}, hashes: map[string]string{}}
+		strange: map[int64]bool{}, unseen: map[int64]bool{}, strangeTracks: map[string]bool{}, original: map[int64]string{}, had: map[int64]map[string]bool{}, untold: map[int64]string{}, hashes: map[string]string{},
+		seen: map[int64]bool{}, importOf: map[string]bool{}, uploadsOf: map[string]bool{}}
 	fake := newFakeApple("a")
 	for i := range 5 {
 		// Songs that share an album, and songs without one, are where most of the rules are.
@@ -1261,7 +1308,7 @@ func newRandomRun(t *testing.T, seed uint64) *randomRun {
 
 // TestRandomSync edits songs on both sides at random, with failures and restarts, and then
 // checks that both sides are equal and no edit is lost. It never lets the app delete a track with
-// audio that the song didn't have. A failure names its seed. Run more of
+// audio that the song didn't have, or one that only sounds like it and was found by its name. A failure names its seed. Run more of
 // them after a change to the sync:
 //
 //	go test ./internal/app -run TestRandomSync -icloud.seed 1000 -icloud.seeds 300

@@ -101,7 +101,7 @@ func TestAnUploadIsNotRepeatedBecauseOfAnOldList(t *testing.T) {
 func TestAnUploadIsFoundNextToOneThatWasGivenUp(t *testing.T) {
 	a := newUpgradedApp(t)
 	a.withoutSyncToApp()
-	a.crashAt(&crash{at: 4}) // The new version doesn't arrive.
+	a.crashAt(&crash{at: 3}) // The new version doesn't arrive.
 	if _, err := a.SyncSongsToAppleMusic(t.Context()); err != nil {
 		t.Log(err)
 	}
@@ -127,7 +127,7 @@ func TestAnUploadIsFoundNextToOneThatWasGivenUp(t *testing.T) {
 // The app gave up on an upload that never arrived, and then the user uploads something similar.
 func TestAGivenUpVersionDoesNotHideOtherSongs(t *testing.T) {
 	a := newUpgradedApp(t)
-	a.crashAt(&crash{at: 4})
+	a.crashAt(&crash{at: 3})
 	a.SyncSongsToAppleMusic(t.Context())
 	a.finished()
 	a.crashAt(&crash{})

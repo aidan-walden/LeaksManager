@@ -198,7 +198,7 @@ func (m *matcher) judge(all []segment, offset int) (c Comparison) {
 	switch {
 	case c.OtherSpeed:
 		c.Sameness = Different
-	case overlap >= 8 && longest <= maxPassage && total <= overlap*maxPassageShare:
+	case (overlap >= shortSong || m.short) && longest <= maxPassage && total <= overlap*maxPassageShare:
 		c.Sameness = Same
 	case c.Matching >= 0.3, c.Similarity >= 0.6 && steady(inside):
 		c.Sameness = Unsure
@@ -311,6 +311,7 @@ type segment struct {
 type matcher struct {
 	yours, theirs           *Track
 	quietYours, quietTheirs float64 // the power below which a file is silent
+	short                   bool    // A song of a few seconds is enough, because it is known where it begins.
 	fft                     *fft
 	u, c, x                 []complex128
 }

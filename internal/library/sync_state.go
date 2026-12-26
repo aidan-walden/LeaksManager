@@ -241,6 +241,9 @@ func (l *Library) markUploaded(ctx context.Context, tx *sql.Tx, account string, 
 	default:
 		err = l.linkPushedTrack(ctx, tx, account, songID, track, push)
 	}
+	if err == nil && track.ID != "" && !wasThere && !push.Found {
+		err = ownICloudTrack(ctx, tx, songID, track.ID)
+	}
 	if err != nil {
 		return err
 	}

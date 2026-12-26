@@ -234,6 +234,8 @@ func (c *fakeCloud) Track(string) *models.ICloudTrack { return nil }
 
 func (c *fakeCloud) Refresh(context.Context) error { return nil }
 
+func (c *fakeCloud) RefreshOlder(context.Context, time.Duration) error { return nil }
+
 func (c *fakeCloud) Push(_ context.Context, song icloud.Song) (models.ICloudTrack, bool, error) {
 	if song.ID == "" {
 		if err := song.BeforeUpload(); err != nil {

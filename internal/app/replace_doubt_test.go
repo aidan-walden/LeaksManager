@@ -371,7 +371,7 @@ func TestAReplacementThatCannotFinishHoldsUpNothing(t *testing.T) {
 	})
 	t.Run("a similar track that isn't the new version", func(t *testing.T) {
 		a := newUpgradedApp(t)
-		a.crashAt(&crash{at: 4}) // The upload doesn't arrive.
+		a.crashAt(&crash{at: 3}) // The upload doesn't arrive.
 		a.SyncSongsToAppleMusic(t.Context())
 		a.finished()
 		a.fake.add(cloudlibrary.TrackItem{Title: "Song", Artist: "Other", DurationMS: 10_000})
@@ -390,7 +390,7 @@ func TestAReplacementThatCannotFinishHoldsUpNothing(t *testing.T) {
 // The user uploaded the same file, with other details.
 func TestAnUploadOfTheUserIsNotTheNewVersion(t *testing.T) {
 	a := newUpgradedApp(t)
-	a.crashAt(&crash{at: 4})
+	a.crashAt(&crash{at: 3})
 	a.SyncSongsToAppleMusic(t.Context())
 	a.finished()
 	own := a.fake.add(cloudlibrary.TrackItem{Title: "Song", Artist: "Uploader", Album: "Leaks", DurationMS: 10_031})
@@ -676,7 +676,7 @@ func TestTheUserDeletesTheNewTrackAndTheOldFiles(t *testing.T) {
 // for it, or the sync to the app would ignore the song from then on.
 func TestALostUploadDoesNotTakeAnotherOnesTrack(t *testing.T) {
 	a := newUpgradedApp(t)
-	a.crashAt(&crash{at: 4})
+	a.crashAt(&crash{at: 3})
 	a.SyncSongsToAppleMusic(t.Context())
 	a.finished()
 	a.crashAt(&crash{})

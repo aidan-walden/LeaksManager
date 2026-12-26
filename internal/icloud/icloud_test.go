@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
@@ -27,9 +28,11 @@ type fakeCloud struct {
 	uploadErr error
 	deleted   []uint32
 	mode      cloudlibrary.DeleteMode
+	lists     int
 }
 
 func (f *fakeCloud) ListTracks(context.Context) ([]cloudlibrary.TrackItem, uint32, error) {
+	f.lists++
 	return f.tracks, 1, nil
 }
 
@@ -93,6 +96,43 @@ func TestPushUploadsNewSongs(t *testing.T) {
 		if m != want {
 			t.Errorf("%s: metadata = %+v", file, m)
 		}
+	}
+}
+
+// A list from before the app added or deleted something is too old, however young it is.
+func TestRefreshOlder(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*Library) error
+		want   int
+	}{
+		"nothing": {func(*Library) error { return nil }, 0},
+		"an edit": {func(l *Library) error {
+			_, err := l.CarryOver(t.Context(), "i.a", "i.b", models.ICloudTags{Title: "Before"})
+			return err
+		}, 0},
+		"a song": {func(l *Library) error { _, _, err := l.Push(t.Context(), newSong("clip.mp3")); return err }, 1},
+		"a new version": {func(l *Library) error {
+			_, err := l.UploadNewVersion(t.Context(), NewVersion{OldID: "i.a", Path: testdata + "clip.mp3"})
+			return err
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cloud := fakeCloud{tracks: []cloudlibrary.TrackItem{{CloudID: 1, UniversalID: "i.a", Title: "After"}, {CloudID: 2, UniversalID: "i.b", Title: "Before"}}}
+			library, err := OpenLibrary(t.Context(), "a", &cloud)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := test.change(library); err != nil {
+				t.Fatal(err)
+			}
+			cloud.lists = 0
+			if err := library.RefreshOlder(t.Context(), time.Minute); err != nil || cloud.lists != test.want {
+				t.Errorf("%d lists instead of %d, %v", cloud.lists, test.want, err)
+			}
+			if err := library.RefreshOlder(t.Context(), 0); err != nil || cloud.lists != test.want+1 {
+				t.Errorf("%d lists in the end, %v", cloud.lists, err)
+			}
+		})
 	}
 }
 

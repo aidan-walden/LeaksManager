@@ -72,7 +72,9 @@ export function upgradeEffects(upgrades: Upgrade[]): string[] {
 	add(
 		({ icloud }) => icloud === 'replaced',
 		'The next sync uploads the new audio to iCloud as a new track, and then deletes the old one there. ' +
-			'The song loses its play count, its place in Apple Music playlists and maybe its rating. Undoing the upgrade doesn’t bring those back.'
+			'The song loses its play count, its place in Apple Music playlists and maybe its rating. Undoing the upgrade doesn’t bring those back. ' +
+			'On other computers with Leaks Manager, the song arrives as a new one. ' +
+			'If the app isn’t certain that the old track is this song, it leaves iCloud as it is and tells you.'
 	);
 	add(
 		({ icloud }) => icloud === 'format',

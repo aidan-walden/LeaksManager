@@ -6,6 +6,7 @@ ALTER TABLE icloud_uploads DROP COLUMN doubt;
 ALTER TABLE icloud_uploads DROP COLUMN superseded;
 ALTER TABLE icloud_uploads DROP COLUMN started_at;
 ALTER TABLE icloud_uploads DROP COLUMN file;
+DROP TABLE icloud_own_tracks;
 DROP TABLE earlier_audio;
 DROP TABLE replaced_files;
 DROP TABLE song_upgrades;

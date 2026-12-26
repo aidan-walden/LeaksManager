@@ -372,6 +372,8 @@ describe('what the user reads', () => {
 		expect(upgradeWarnings([upgrade(1)])).toEqual([]);
 		expect(upgradeWarnings([upgrade(1, { icloud: 'replaced' })])[0]).toContain('play count');
 		expect(upgradeWarnings([upgrade(1, { icloud: 'replaced' })])[0]).toContain('rating');
+		expect(upgradeWarnings([upgrade(1, { icloud: 'replaced' })])[0]).toContain('other computers');
+		expect(upgradeWarnings([upgrade(1, { icloud: 'replaced' })])[0]).toContain('isn’t certain');
 		expect(upgradeWarnings([upgrade(1, { icloud: 'format' })])[0]).toContain('stays there');
 		expect(upgradeWarnings([upgrade(1, { icloud: 'unknown' })])).toHaveLength(1);
 		expect(upgradeWarnings([upgrade(1, { inMusicApp: true })])[0]).toContain('Music app');

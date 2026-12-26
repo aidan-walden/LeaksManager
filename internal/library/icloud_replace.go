@@ -317,6 +317,20 @@ func (l *Library) FilesOfICloudTrack(ctx context.Context, trackID string, except
 const usersOfTrack = `SELECT 1 FROM songs WHERE icloud_id = ?1 AND id != ?2
 	UNION ALL SELECT 1 FROM icloud_tracks WHERE track_id = ?1 AND song_id != ?2`
 
+// ownICloudTrack notes that a track is certainly the song's. The migration that creates
+// icloud_own_tracks explains what counts.
+func ownICloudTrack(ctx context.Context, tx *sql.Tx, songID int64, trackID string) error {
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO icloud_own_tracks (song_id, track_id) VALUES (?, ?)`, songID, trackID)
+	return err
+}
+
+// OwnsICloudTrack reports whether a track is certainly the song's, instead of one that was found by
+// its name.
+func (l *Library) OwnsICloudTrack(ctx context.Context, songID int64, trackID string) (owns bool, err error) {
+	err = l.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM icloud_own_tracks WHERE song_id = ? AND track_id = ?)`, songID, trackID).Scan(&owns)
+	return owns, err
+}
+
 // ICloudArtworkChanged reports whether a track may have artwork that the user chose in Apple Music.
 // If nobody knows whether it was ever that of the song, it may.
 func (l *Library) ICloudArtworkChanged(ctx context.Context, account, trackID string) (bool, error) {
@@ -342,6 +356,7 @@ func (l *Library) LinkICloudReplacement(ctx context.Context, account string, son
 		// agreed on those, so they must not look like the user's edits here. But one that the new
 		// track lacks has to be sent again, if the old track was gone before it was carried over.
 		push := r.Version.Push
+		push.Found = r.Version.Found
 		old, err := icloudLinkOf(ctx, tx, account, r.OldID)
 		if err != nil {
 			return err

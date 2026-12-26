@@ -198,15 +198,17 @@ type replacedFile struct {
 	replacedAt       int64
 	title, artist    string
 	current, inMusic bool
+	sent             bool // to iCloud, and nobody knows yet what became of it
 }
 
 func replacedFiles(ctx context.Context, q db.Querier, where string, args ...any) ([]replacedFile, error) {
 	return queryAll(ctx, q, func(r *replacedFile) []any {
-		return []any{&r.id, &r.songID, &r.path, &r.newPath, &r.duration, &r.origin, &r.replacedAt, &r.title, &r.artist, &r.current, &r.inMusic}
+		return []any{&r.id, &r.songID, &r.path, &r.newPath, &r.duration, &r.origin, &r.replacedAt, &r.title, &r.artist, &r.current, &r.inMusic, &r.sent}
 	}, `SELECT r.id, r.song_id, r.path, r.new_path, r.duration, r.origin, r.replaced_at, COALESCE(s.name, ''),
 			COALESCE((SELECT group_concat(a.name, ', ' ORDER BY sa."order", a.id)
 				FROM song_artists sa JOIN artists a ON a.id = sa.artist_id WHERE sa.song_id = s.id), ''),
-			COALESCE(s.filepath = r.new_path, 0), COALESCE(s.apple_music_id, '') != ''
+			COALESCE(s.filepath = r.new_path, 0), COALESCE(s.apple_music_id, '') != '',
+			r.path IN (SELECT data ->> '$.File' FROM icloud_new_versions)
 		FROM replaced_files r LEFT JOIN songs s ON s.id = r.song_id WHERE r.deleted = 0 AND `+where+` ORDER BY r.id DESC`, args...)
 }
 
@@ -333,9 +335,10 @@ func (l *Library) ReplacedFiles(ctx context.Context) (models.ReplacedFiles, erro
 		if err != nil {
 			continue
 		}
-		if file.inMusic {
+		switch {
+		case file.inMusic:
 			result.InMusicApp++
-		} else {
+		case !file.sent:
 			result.Files++
 			result.Bytes += info.Size()
 		}
@@ -347,14 +350,15 @@ func (l *Library) ReplacedFiles(ctx context.Context) (models.ReplacedFiles, erro
 }
 
 // DeleteReplacedFiles deletes the old files, after which those upgrades can't be undone. It
-// keeps the files that the Music app may play from their old place.
+// keeps the files that the Music app may play from their old place, and those that a push still
+// has to compare with an upload.
 func (l *Library) DeleteReplacedFiles(ctx context.Context) error {
 	files, err := replacedFiles(ctx, l.db, `NOT EXISTS (SELECT 1 FROM songs WHERE filepath = r.path)`)
 	if err != nil {
 		return err
 	}
 	for _, file := range files {
-		if file.inMusic {
+		if file.inMusic || file.sent {
 			continue
 		}
 		if err := l.deleteReplacedFile(ctx, file); err != nil {
@@ -370,7 +374,7 @@ func (l *Library) deleteReplacedFile(ctx context.Context, file replacedFile) err
 		lock.Lock()
 		defer lock.Unlock()
 		still, err := replacedFiles(ctx, l.db, `r.id = ?`, file.id)
-		if err != nil || len(still) == 0 {
+		if err != nil || len(still) == 0 || still[0].sent {
 			return err
 		}
 	}

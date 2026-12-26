@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 
@@ -156,6 +157,7 @@ func (l *Library) UploadNewVersion(ctx context.Context, v NewVersion) (models.IC
 	}
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
+	l.listed = time.Time{}
 	result, err := l.cloud.Upload(ctx, req)
 	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok && partial.AudioUploaded {
 		return models.ICloudTrack{CloudID: partial.CloudID, DurationMS: ms, Tags: tags}, nil
@@ -215,6 +217,7 @@ func (l *Library) Delete(ctx context.Context, oldID, newID string, oldMS int, la
 	}
 	// Everywhere, because the other mode depends on a setting of the account, and could
 	// leave the old version in the library.
+	l.listed = time.Time{}
 	if _, err := l.cloud.DeleteTracks(ctx, []uint32{old.CloudID}, cloudlibrary.DeleteEverywhere); err != nil {
 		return friendly(err)
 	}

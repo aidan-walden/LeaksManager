@@ -68,6 +68,10 @@ When a song that came from your iCloud Music Library is deleted in Apple Music, 
 
 An upgrade keeps the song's earlier file in `replaced/`, so that you can undo it. Only upgrades that are certain are marked “Better”, and the app would rather say “Not certain” than be wrong. Catalog → Upgrades shows how much space these files take up and can delete them. If the song is in your iCloud Music Library, the next sync uploads the new audio there and then deletes the old track.
 
+The old track is only deleted if it is certainly that song: the app uploaded or downloaded it itself, or it has exactly the audio that the song had here. If the app only found the track by its name, for example because the Music app uploaded the song or an earlier version of Leaks Manager did, and Apple converted the file, then both stay and the app tells you. To replace the track yourself, delete it in Apple Music, sync, and choose "Upload to Apple Music Again" in the song's menu.
+
+Known limit: if you use Leaks Manager on several computers with the same Apple account, only the one with the upgrade knows that the two tracks are the same song. The others move their song to `removed/` and get the new track as a new song, without what only the app there knew about it.
+
 ## Metadata Workflow
 
 An import calls the backend twice, both times in `internal/library/workflows.go`:

@@ -160,7 +160,7 @@
 						The old files take up {formatMegabytes(replaced.bytes)}. You can undo an upgrade until
 						you delete them.
 					{:else}
-						The old files are still in use by the Music app.
+						The old files are still in use by the Music app or the sync to iCloud.
 					{/if}
 				</p>
 			</div>

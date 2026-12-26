@@ -909,6 +909,9 @@ func (l *Library) ImportICloudTrack(ctx context.Context, account, trackID, filen
 		if err := linkICloudTrack(ctx, tx, account, trackID, song.ID, tags, *allFields.edit(values.own)); err != nil {
 			return err
 		}
+		if err := ownICloudTrack(ctx, tx, song.ID, trackID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE icloud_tracks SET imported = 1 WHERE account = ? AND track_id = ?`, account, trackID); err != nil {
 			return err
 		}

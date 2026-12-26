@@ -100,6 +100,7 @@ type ICloudPush struct {
 	ChangeCount int64
 	Synced      bool   // Apple Music has all of the values.
 	File        string // the stored path of the audio, or "" if nobody knows which one the track has
+	Found       bool   // The track was found by its details and its sound: Apple never said that it is this upload.
 	// EarlierMS is for a song that has no known track, and may have to be found by its name: the
 	// lengths of its earlier files.
 	EarlierMS []int
@@ -145,6 +146,8 @@ type ICloudNewVersion struct {
 	DurationMS int
 	File       string // stored path
 	Hash       string // of the whole file, with its tags: the user can edit those later
+	Audio      string // audio.Hash of the file, or "" if it can't be decoded
+	Found      bool   // like that of ICloudPush
 	OldAudio   string // audio.Hash of the old track, after its audio was found to be the replaced one
 	// Before has the CloudIDs of similar tracks that are something else.
 	Before []uint32

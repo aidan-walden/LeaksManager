@@ -73,6 +73,16 @@ CREATE TABLE earlier_audio (
     UNIQUE (song_id, path)
 );
 
+-- The tracks that are certainly a song's: the app uploaded the song and Apple answered with this ID,
+-- or the sync made the song from this track. Everything else that links the two goes by a name, a
+-- length or a sound, which another mix of the song can have too. That includes all links from before this
+-- table. An upgrade only replaces such a track if it has exactly the audio that the song had.
+CREATE TABLE icloud_own_tracks (
+    song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL,
+    PRIMARY KEY (song_id, track_id)
+);
+
 -- Tracks in iCloud that still have the audio from before an upgrade. The protocol can't
 -- replace audio, so a new track takes the place of the old one. A row lasts until the old
 -- track is deleted, or until the song has its earlier file again.

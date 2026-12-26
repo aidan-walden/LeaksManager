@@ -64,26 +64,37 @@ type Library struct {
 	account string
 	cloud   Cloud
 	tracks  []cloudlibrary.TrackItem // as of the last Refresh
+	listed  time.Time                // when that was, or zero if there can be a new track since
 	reader  Reader                   // only for replacing tracks
 }
 
 // OpenLibrary loads the library. account is its Account.Key.
 func OpenLibrary(ctx context.Context, account string, cloud Cloud) (*Library, error) {
-	tracks, _, err := cloud.ListTracks(ctx)
-	if err != nil {
-		return nil, friendly(err)
+	l := &Library{account: account, cloud: cloud}
+	if err := l.Refresh(ctx); err != nil {
+		return nil, err
 	}
-	return &Library{account: account, cloud: cloud, tracks: tracks}, nil
+	return l, nil
 }
 
 // Refresh loads the list of tracks again.
 func (l *Library) Refresh(ctx context.Context) error {
+	began := time.Now()
 	tracks, _, err := l.cloud.ListTracks(ctx)
 	if err != nil {
 		return friendly(err)
 	}
-	l.tracks = tracks
+	l.tracks, l.listed = tracks, began
 	return nil
+}
+
+// RefreshOlder does nothing if the list is younger than that, and this app didn't add or delete a
+// track since.
+func (l *Library) RefreshOlder(ctx context.Context, age time.Duration) error {
+	if time.Since(l.listed) < age {
+		return nil
+	}
+	return l.Refresh(ctx)
 }
 
 // Account is Account.Key for the account that this library belongs to.
@@ -136,6 +147,7 @@ func (l *Library) Push(ctx context.Context, song Song) (track models.ICloudTrack
 	}
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
+	l.listed = time.Time{}
 	result, err := l.cloud.Upload(ctx, req)
 	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok && partial.AudioUploaded {
 		// The song is there and only reading it back failed. Failing here would upload it
@@ -205,6 +217,7 @@ func (l *Library) find(song Song) (*cloudlibrary.TrackItem, error) {
 // edit changes a track, also in the list, which would otherwise have old values.
 func (l *Library) edit(ctx context.Context, e cloudlibrary.TrackEdit) error {
 	if _, err := l.cloud.EditTracks(ctx, []cloudlibrary.TrackEdit{e}); err != nil {
+		l.listed = time.Time{} // Apple can have it anyway.
 		return friendly(err)
 	}
 	if i := slices.IndexFunc(l.tracks, func(t cloudlibrary.TrackItem) bool { return t.CloudID == e.CloudID }); i >= 0 {

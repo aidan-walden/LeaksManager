@@ -53,6 +53,7 @@ type CloudLibrary interface {
 	Account() string
 	Tracks() []models.ICloudTrack
 	Refresh(ctx context.Context) error
+	RefreshOlder(ctx context.Context, age time.Duration) error
 	Push(ctx context.Context, song icloud.Song) (track models.ICloudTrack, added bool, err error)
 	Replacer
 }

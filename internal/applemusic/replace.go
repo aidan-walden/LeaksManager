@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"os"
 	"slices"
 	"time"
 
 	"leaks-manager/internal/audio"
+	"leaks-manager/internal/audiofile"
 	"leaks-manager/internal/icloud"
 	"leaks-manager/internal/metadata"
 	"leaks-manager/internal/models"
@@ -28,7 +28,9 @@ import (
 // the old track alone.
 //
 // A song's track can have been found by its name only. So before the upload, and again before the
-// deletion, the app listens to the old track: it must have the audio that the song had here.
+// deletion, the app listens to the old track: it must have the audio that the song had here. Two mixes
+// of a song can sound almost the same. So unless the track is certainly the song's, it must have exactly
+// that audio, and sounding like it isn't enough.
 //
 // Apple's list can lag behind an upload. So a track that it lacks is only gone if Apple doesn't
 // find its ID either, and an upload that nobody knows anything about is only repeated after
@@ -47,6 +49,7 @@ type Replacements interface {
 	LinkICloudReplacement(ctx context.Context, account string, songID int64, r models.ICloudReplacement, track models.ICloudTrack, oldGone bool) error
 	UnlinkICloudReplacement(ctx context.Context, account string, songID int64, r models.ICloudReplacement, old models.ICloudTrack) error
 	FinishICloudReplacement(ctx context.Context, r models.ICloudReplacement) error
+	OwnsICloudTrack(ctx context.Context, songID int64, trackID string) (bool, error)
 	ICloudTrackInUse(ctx context.Context, trackID string, exceptSongID int64) (bool, error)
 	ICloudArtworkChanged(ctx context.Context, account, trackID string) (bool, error)
 	FilesOfICloudTrack(ctx context.Context, trackID string, exceptSongID int64) ([]string, error)
@@ -85,6 +88,9 @@ const (
 	defaultConfirmDelay = 4 * time.Second
 	// lostAfter is how long an upload can take to show up in Apple's list, or to get its audio.
 	lostAfter = time.Hour
+	// freshList is how old Apple's list may be for the start of a replacement. Every step that
+	// can't be undone gets a new one.
+	freshList = 10 * time.Second
 )
 
 var (
@@ -95,9 +101,11 @@ var (
 	errNewGone    = errors.New("the new version isn't in Apple Music any more, so the song has the old one there. The next sync uploads the new version again")
 	errNoAudio    = errors.New("an interrupted upload left a song without audio in Apple Music, which you can delete there. The next sync uploads the new version again")
 	errDiffers    = errors.New("the new version in Apple Music doesn't sound like the file here, so the old one wasn't deleted")
+	errSentGone   = errors.New("the file that was uploaded as this song's new version isn't here any more, so the app can't check what Apple Music has of it. The old version wasn't deleted, and the song keeps that. You can delete the new one in Apple Music")
 	errGivenUp    = errors.New("Apple Music made something else of the new version, so the song has the old one there. You can delete the new one in Apple Music")
 	errOtherAudio = errors.New("this song's track in Apple Music has other audio than the song had here, so nothing was replaced there and both are kept. Listen to it in Apple Music: it may belong to another song")
 	errNoEarlier  = errors.New("the app has no earlier file of this song that it can compare with the track in Apple Music. So nothing was replaced there, and both are kept")
+	errOnlyByName = errors.New("the app found this song's track in Apple Music by its name, and can't be certain that it isn't another version of the song. So nothing was replaced there, and both are kept. To replace it yourself, delete it in Apple Music and upload the song again")
 	errNoFile     = errors.New("Apple Music has no file for the old version, so the app can't make sure that it is the same song. Nothing was replaced there, and both are kept")
 	errNoFileYet  = errors.New("Apple Music has no file for the old version yet, so it wasn't replaced. Sync again later")
 
@@ -111,6 +119,14 @@ func (s *Syncer) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+// isOther reports whether an error means that a track isn't certainly what was sent, and never will be.
+func isOther(err error) bool { return errors.Is(err, errDiffers) || errors.Is(err, errSentGone) }
+
+// isNotOurs reports whether an error of listenToOld is final: the track must not be replaced.
+func isNotOurs(err error) bool {
+	return errors.Is(err, errOtherAudio) || errors.Is(err, errOnlyByName) || errors.Is(err, errNoEarlier)
 }
 
 // lost reports whether an upload won't show up any more, as far as anyone can tell.
@@ -200,7 +216,7 @@ func (s *Syncer) settleVersion(ctx context.Context, cloud Listing, v models.IClo
 		if !s.lost(v.StartedAt) {
 			return nil // It isn't a song either, as long as this is known.
 		}
-	case err != nil && !errors.Is(err, errDiffers):
+	case err != nil && !isOther(err):
 		return err
 	case sound:
 		v.CloudID, v.TrackID = found.CloudID, found.ID
@@ -255,6 +271,7 @@ func (s *Syncer) findVersion(ctx context.Context, cloud Listing, v *models.IClou
 		case err != nil:
 			return nil, nil, err
 		case is:
+			v.Found = true
 			return &track, nil, nil
 		default:
 			v.Before = append(v.Before, track.CloudID)
@@ -272,7 +289,7 @@ func (s *Syncer) isVersion(ctx context.Context, cloud Listing, v models.ICloudNe
 		return false, err
 	}
 	hash, sound, err := s.holds(ctx, cloud, v, track.ID)
-	if errors.Is(err, errDiffers) {
+	if isOther(err) {
 		return false, nil
 	}
 	same := hash == v.Hash
@@ -321,15 +338,23 @@ func (s *Syncer) holds(ctx context.Context, cloud Listing, v models.ICloudNewVer
 	if hash, err = hashFile(file); err != nil || hash == v.Hash {
 		return hash, err == nil, err
 	}
+	if v.Audio != "" { // Apple can have changed only the tags.
+		if there, err := audio.Hash(ctx, file); err == nil && there == v.Audio {
+			return hash, true, nil
+		}
+	}
 	sent, err := s.Library.SongFile(ctx, v.File)
 	if err != nil {
 		return "", false, err
 	}
-	sound, err = sameAudio(ctx, sent, file, v.DurationMS)
+	if sent == "" {
+		return hash, false, cmp.Or(ctx.Err(), errSentGone)
+	}
+	sound, err = isConversion(ctx, sent, file)
 	return hash, sound, err
 }
 
-// download returns the path of a temporary file.
+// download returns the path of a temporary file, with the extension that fits its content if that is a song.
 func download(ctx context.Context, cloud Listing, trackID string) (path string, err error) {
 	file, err := os.CreateTemp("", "leaks-manager-confirm-*")
 	if err != nil {
@@ -340,13 +365,13 @@ func download(ctx context.Context, cloud Listing, trackID string) (path string, 
 		os.Remove(file.Name())
 		return "", err
 	}
-	return file.Name(), nil
+	_, path, _ = audiofile.Check(file.Name())
+	return path, nil
 }
 
 // listenToOld downloads a song's old track and compares it with the files that the song had here.
 // Only one of those may be replaced: it returns that, with the audio.Hash of the track. If the track
-// has the song's current audio, it returns that and errSettled. Of the other errors, errOtherAudio and errNoEarlier are
-// final.
+// has the song's current audio, it returns that and errSettled. For the other errors, see isNotOurs.
 func (s *Syncer) listenToOld(ctx context.Context, cloud Listing, songID int64, trackID string) (heard models.SongAudio, err error) {
 	file, err := download(ctx, cloud, trackID)
 	if err != nil {
@@ -374,7 +399,11 @@ func (s *Syncer) listenToOld(ctx context.Context, cloud Listing, songID int64, t
 	if err != nil {
 		return heard, cmp.Or(ctx.Err(), fmt.Errorf("%w (%w)", errOtherAudio, err))
 	}
-	compared := false
+	owns, err := s.Library.OwnsICloudTrack(ctx, songID, trackID)
+	if err != nil {
+		return heard, err
+	}
+	compared, info := false, infoOf(file)
 	same := func(a models.SongAudio) (bool, error) {
 		if a.Path == "" {
 			return false, nil
@@ -384,13 +413,14 @@ func (s *Syncer) listenToOld(ctx context.Context, cloud Listing, songID int64, t
 			return false, ctx.Err()
 		}
 		compared = true
-		c, err := audio.Compare(ctx, ours, theirs)
-		return err == nil && c.Sameness == audio.Same && len(c.Passages) == 0 &&
-			max(c.ExtraStart, c.ExtraEnd, c.MissingStart, c.MissingEnd) <= maxFade, err
+		return audio.IsConversion(ctx, ours, theirs, infoOf(a.Path), info, false)
 	}
 	for _, a := range earlier {
 		if is, err := same(a); err != nil || is {
 			heard.File = a.File
+			if err == nil && !owns {
+				err = errOnlyByName
+			}
 			return heard, err
 		}
 	}
@@ -493,7 +523,10 @@ func (s *Syncer) uploadNewVersion(ctx context.Context, cloud CloudLibrary, songI
 		_, err := s.back(ctx, r, state)
 		return r, errors.Join(reason, err)
 	}
-	if err := s.refreshTracks(ctx, cloud); err != nil {
+	if err := cloud.RefreshOlder(ctx, freshList); err != nil {
+		return r, err
+	}
+	if err := s.Library.RefreshICloudTracks(ctx, cloud.Account(), cloud.Tracks()); err != nil {
 		return r, err
 	}
 	if used, err := s.Library.ICloudTrackInUse(ctx, r.OldID, songID); err != nil || used {
@@ -520,7 +553,7 @@ func (s *Syncer) uploadNewVersion(ctx context.Context, cloud CloudLibrary, songI
 	}
 	heard, err := s.listenToOld(ctx, cloud, songID, r.OldID)
 	switch {
-	case errors.Is(err, errOtherAudio) || errors.Is(err, errNoEarlier):
+	case isNotOurs(err):
 		return skip(models.ReplacementKept, err)
 	case errors.Is(err, icloud.ErrNoUpload) && r.NoFileSince == 0:
 		r.NoFileSince = s.now().Unix()
@@ -558,6 +591,12 @@ func (s *Syncer) uploadNewVersion(ctx context.Context, cloud CloudLibrary, songI
 	}
 	if v.Hash, err = hashFile(path); err != nil {
 		return r, err
+	}
+	if v.Audio, err = audio.Hash(ctx, path); err != nil {
+		if ctx.Err() != nil {
+			return r, ctx.Err()
+		}
+		v.Audio = "" // Then only its sound can be compared, or the whole file.
 	}
 	for _, track := range cloud.Tracks() {
 		if v.MayBe(track) {
@@ -623,7 +662,7 @@ func (s *Syncer) confirm(ctx context.Context, cloud CloudLibrary, r models.IClou
 		}
 	}
 	noAudio := errors.Is(err, icloud.ErrNoUpload)
-	if err == nil || !noAudio && !errors.Is(err, errNotReady) && !errors.Is(err, errDiffers) {
+	if err == nil || !noAudio && !errors.Is(err, errNotReady) && !isOther(err) {
 		return track, err
 	}
 	if !s.lost(r.Version.StartedAt) {
@@ -638,6 +677,8 @@ func (s *Syncer) confirm(ctx context.Context, cloud CloudLibrary, r models.IClou
 		reason = errNoAudio
 	case errors.Is(err, errDiffers): // Another upload would end the same way.
 		state, reason = models.ReplacementKept, errGivenUp
+	case errors.Is(err, errSentGone):
+		state, reason = models.ReplacementKept, err
 	case track.ID != "": // Apple lists it, but doesn't say what it is.
 		return track, err
 	case r.Version.TrackID != "":
@@ -683,25 +724,24 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
-// maxFade is how many seconds of a long fade can get lost when Apple converts a song.
-const maxFade = 1.5
-
-// sameAudio compares what was sent with what Apple has, if that isn't the same file.
-// If the file that was sent is gone, what Apple has must at least play for as long.
-func sameAudio(ctx context.Context, sent, received string, ms int) (bool, error) {
+// isConversion compares what was sent with what Apple has, if that isn't the same file.
+func isConversion(ctx context.Context, sent, received string) (bool, error) {
+	differs := func(err error) error { return cmp.Or(ctx.Err(), fmt.Errorf("%w: %w", errDiffers, err)) }
 	theirs, err := audio.Load(ctx, received)
 	if err != nil {
-		return false, cmp.Or(ctx.Err(), fmt.Errorf("%w: %w", errDiffers, err))
-	}
-	if sent == "" {
-		return math.Abs(theirs.Seconds*1000-float64(ms)) < 2000, nil
+		return false, differs(err)
 	}
 	ours, err := audio.Load(ctx, sent)
 	if err != nil {
-		return false, cmp.Or(ctx.Err(), fmt.Errorf("%w: %w", errDiffers, err))
+		return false, differs(err)
 	}
-	c, err := audio.Compare(ctx, ours, theirs)
-	return c.Sameness == audio.Same && max(c.ExtraStart, c.ExtraEnd) <= maxFade, err
+	return audio.IsConversion(ctx, ours, theirs, infoOf(sent), infoOf(received), true)
+}
+
+// infoOf counts a file that can't be read as lossless, which makes a comparison the most strict.
+func infoOf(path string) audio.Info {
+	p, err := metadata.ReadProperties(path)
+	return audio.Info{Lossless: p.Lossless || err != nil || p.Kbps == 0, Kbps: p.Kbps}
 }
 
 // carryOver brings the new track up to date with the old one, and remembers up to where. An edit
@@ -731,7 +771,7 @@ func (s *Syncer) deleteOld(ctx context.Context, cloud CloudLibrary, songID int64
 		switch heard, err := s.listenToOld(ctx, cloud, songID, r.OldID); {
 		case heard.Hash != "" && heard.Hash == r.Version.OldAudio: // It is still the one that was checked.
 		case err == nil: // Apple has converted it since.
-		case errors.Is(err, errOtherAudio) || errors.Is(err, errNoEarlier) || errors.Is(err, errSettled),
+		case isNotOurs(err) || errors.Is(err, errSettled),
 			errors.Is(err, icloud.ErrNoUpload) && s.lost(r.Version.StartedAt):
 			return errors.Join(icloud.ErrInDoubt, s.Library.FinishICloudReplacement(ctx, r))
 		default:
