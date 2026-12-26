@@ -53,8 +53,10 @@ type Comparison struct {
 	ExtraStart, ExtraEnd     float64 // from theirs
 	// CutOff means that yours stops in the middle of the sound. If not, what is missing at the
 	// end may never have been a part of the song. Nothing tells that for the start.
-	CutOff   bool
-	Passages []Passage
+	CutOff bool
+	// Where the music begins and ends, each on the clock of its own file.
+	YoursFrom, YoursTo, TheirsFrom, TheirsTo float64
+	Passages                                 []Passage
 	// Similarity is that of the typical second, and Matching the share of seconds that match.
 	Similarity, Matching float64
 	Detail               Detail // only for the Same
@@ -133,6 +135,7 @@ func (m *matcher) judge(all []segment, offset int) (c Comparison) {
 	// Where the music is, on the clock of yours.
 	yourStart, yourEnd := audible(m.yours.low, m.quietYours)
 	theirStart, theirEnd := audible(m.theirs.low, m.quietTheirs)
+	c.YoursFrom, c.YoursTo, c.TheirsFrom, c.TheirsTo = yourStart, yourEnd, theirStart, theirEnd
 	theirStart, theirEnd = theirStart-c.Offset, theirEnd-c.Offset
 	gap := func(seconds float64) float64 {
 		if seconds < minGap {

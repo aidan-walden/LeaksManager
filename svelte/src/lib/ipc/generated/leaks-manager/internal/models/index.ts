@@ -63,9 +63,12 @@ export type {
     Upgrade,
     UpgradeCheck,
     UpgradeChoice,
+    UpgradeDecision,
+    UpgradeExtra,
     UpgradeFailure,
     UpgradeFile,
     UpgradeList,
     UpgradeResult,
+    UpgradeSide,
     UploadAndExtractResult
 } from "./models.js";

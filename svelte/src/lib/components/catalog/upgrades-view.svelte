@@ -1,6 +1,8 @@
 <script lang="ts">
 	import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
+	import { onMount } from 'svelte';
 	import ConfirmDialog from '$lib/components/catalog/confirm-dialog.svelte';
+	import UpgradeChoiceDialog from '$lib/components/catalog/upgrade-choice-dialog.svelte';
 	import UpgradeConfirmDialog from '$lib/components/catalog/upgrade-confirm-dialog.svelte';
 	import UpgradeRow from '$lib/components/catalog/upgrade-row.svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
@@ -26,6 +28,13 @@
 	const list = $derived(upgrades.list?.upgrades ?? []);
 	const replaced = $derived(upgrades.list?.replaced);
 	const check = $derived(upgrades.check);
+
+	onMount(() => upgrades.enter());
+
+	function choose(songs: Upgrade[]) {
+		listeningTo = null;
+		upgrades.choose(songs);
+	}
 </script>
 
 <div class="flex flex-wrap items-center gap-2">
@@ -35,6 +44,17 @@
 	</Button>
 	<h1 class="text-lg font-semibold">Upgrades</h1>
 	<div class="ml-auto flex items-center gap-2">
+		{#if upgrades.decisions.length > 0}
+			<Button
+				variant="outline"
+				size="sm"
+				disabled={upgrades.busy}
+				title="Songs where each file is better in some way"
+				onclick={() => choose(upgrades.decisions)}
+			>
+				Choose ({upgrades.decisions.length})
+			</Button>
+		{/if}
 		{#if upgrades.chosen.length > 0}
 			<Button
 				variant="outline"
@@ -117,7 +137,7 @@
 				listening={listeningTo === upgrade.id}
 				onSelect={(on) => upgrades.toggle(upgrade.id, on)}
 				onListen={(on) => (listeningTo = on ? upgrade.id : null)}
-				onUpgrade={() => (confirming = [upgrade])}
+				onUpgrade={() => (upgrade.decision ? choose([upgrade]) : (confirming = [upgrade]))}
 				onDismiss={() => upgrades.dismiss(upgrade)}
 				onUseFile={(file) => upgrades.useFile(upgrade, file)}
 			/>
@@ -187,6 +207,21 @@
 			void upgrades.apply(chosen);
 		}}
 		onClose={() => (confirming = null)}
+	/>
+{/if}
+{#if upgrades.choosing && upgrades.choice}
+	<UpgradeChoiceDialog
+		upgrade={upgrades.choice.upgrade}
+		state={upgrades.choice.state}
+		position={upgrades.choosing.at + 1}
+		total={upgrades.choosing.ids.length}
+		busy={upgrades.busy}
+		onKeep={upgrades.keepMine}
+		onUse={upgrades.useTheirs}
+		onLater={upgrades.decideLater}
+		onShowChange={upgrades.showChangedChoice}
+		onNext={upgrades.nextChoice}
+		onClose={upgrades.stopChoosing}
 	/>
 {/if}
 <ConfirmDialog

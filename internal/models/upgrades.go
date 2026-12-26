@@ -76,8 +76,32 @@ type Upgrade struct {
 	CanTag     bool          `json:"canTag"`
 	ICloud     UpgradeICloud `json:"icloud"`
 	InMusicApp bool          `json:"inMusicApp"` // The Music app keeps its copy of the old file.
+	// Decision is set if each file is better in some way, so that the user has to choose. Such an
+	// offer is only taken by itself.
+	Decision *UpgradeDecision `json:"decision"`
+	// Asked is true if the user saw that choice before, and left it for later.
+	Asked bool `json:"asked"`
 	// Revision is another one when a check finds out something else under the same ID.
 	Revision string `json:"revision"`
+}
+
+// UpgradeDecision is what speaks for and against each file.
+type UpgradeDecision struct {
+	Yours  UpgradeSide `json:"yours"`
+	Theirs UpgradeSide `json:"theirs"`
+	// Extras are the parts at the start or the end that only one of them has.
+	Extras []UpgradeExtra `json:"extras"`
+}
+
+type UpgradeSide struct {
+	Pluses  []string `json:"pluses"`
+	Minuses []string `json:"minuses"`
+}
+
+type UpgradeExtra struct {
+	InTheirs bool    `json:"inTheirs"`
+	At       float64 `json:"at"` // where to listen from, in seconds of its own file
+	Label    string  `json:"label"`
 }
 
 // UpgradeChoice is an offer as the user saw it. One that changed since isn't taken.

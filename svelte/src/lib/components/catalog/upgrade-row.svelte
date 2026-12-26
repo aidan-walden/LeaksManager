@@ -55,9 +55,12 @@
 		<Checkbox
 			class="mt-3.5"
 			checked={selected}
-			disabled={!canApply(upgrade) || busy}
+			disabled={!canApply(upgrade) || upgrade.decision !== null || busy}
 			onCheckedChange={(on) => onSelect(on === true)}
 			aria-label={`Select ${upgrade.title}`}
+			title={upgrade.decision
+				? 'Each file is better in some way, so choose for this song by itself'
+				: undefined}
 		/>
 		<img
 			src={toAssetUrl(upgrade.artworkPath) ?? defaultThumbnail}
@@ -148,6 +151,7 @@
 				yours={upgrade.yours.path}
 				theirs={upgrade.theirs.path}
 				offset={upgrade.offset}
+				class="sm:ml-7"
 			/>
 		{/key}
 	{/if}

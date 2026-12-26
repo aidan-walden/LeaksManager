@@ -61,6 +61,7 @@ export function createIpcActions(runtimeErrors: RuntimeErrorNotifier) {
 		cancelUpgradeCheck: action('CancelUpgradeCheck'),
 		applyUpgrades: action('ApplyUpgrades'),
 		dismissUpgrades: action('DismissUpgrades'),
+		decideUpgradesLater: action('DecideUpgradesLater'),
 		useFileForUpgrade: action('UseFileForUpgrade'),
 		undoUpgrade: action('UndoUpgrade'),
 		deleteReplacedFiles: action('DeleteReplacedFiles'),

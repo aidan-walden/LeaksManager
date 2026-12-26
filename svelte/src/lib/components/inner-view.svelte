@@ -13,6 +13,7 @@
 	import ArtistMappingDialog from '$lib/components/artist-mapping-dialog.svelte';
 	import AlbumMappingDialog from '$lib/components/catalog/album-mapping-dialog.svelte';
 	import ArtworkChoiceDialog from '$lib/components/artwork-choice-dialog.svelte';
+	import { isEditing } from '$lib/features/icloud-sync/icloud-sync-state.svelte';
 	import { UpgradesController } from '$lib/features/upgrades/upgrades-controller.svelte';
 	import type { CatalogDownload, InitialData, UpgradeCheck } from '$lib/ipc';
 
@@ -27,7 +28,11 @@
 	});
 	const catalog = new CatalogController({ onLibraryChange: () => invalidateAll(), ipcActions });
 
-	const upgrades = new UpgradesController({ onLibraryChange: () => invalidateAll(), ipcActions });
+	const upgrades = new UpgradesController({
+		onLibraryChange: () => invalidateAll(),
+		isDialogOpen: isEditing,
+		ipcActions
+	});
 
 	onMount(() => {
 		void upgrades.load();

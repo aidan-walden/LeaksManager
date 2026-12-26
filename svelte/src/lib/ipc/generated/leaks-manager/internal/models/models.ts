@@ -766,6 +766,17 @@ export interface Upgrade {
     "inMusicApp": boolean;
 
     /**
+     * Decision is set if each file is better in some way, so that the user has to choose. Such an
+     * offer is only taken by itself.
+     */
+    "decision": UpgradeDecision | null;
+
+    /**
+     * Asked is true if the user saw that choice before, and left it for later.
+     */
+    "asked": boolean;
+
+    /**
      * Revision is another one when a check finds out something else under the same ID.
      */
     "revision": string;
@@ -876,6 +887,29 @@ export interface UpgradeChoice {
     "revision": string;
 }
 
+/**
+ * UpgradeDecision is what speaks for and against each file.
+ */
+export interface UpgradeDecision {
+    "yours": UpgradeSide;
+    "theirs": UpgradeSide;
+
+    /**
+     * Extras are the parts at the start or the end that only one of them has.
+     */
+    "extras": UpgradeExtra[] | null;
+}
+
+export interface UpgradeExtra {
+    "inTheirs": boolean;
+
+    /**
+     * where to listen from, in seconds of its own file
+     */
+    "at": number;
+    "label": string;
+}
+
 export interface UpgradeFailure {
     "title": string;
     "error": string;
@@ -931,6 +965,11 @@ export interface UpgradeList {
 export interface UpgradeResult {
     "applied": number;
     "failures": UpgradeFailure[] | null;
+}
+
+export interface UpgradeSide {
+    "pluses": string[] | null;
+    "minuses": string[] | null;
 }
 
 export interface UploadAndExtractResult {

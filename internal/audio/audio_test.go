@@ -234,6 +234,22 @@ func TestOtherSides(t *testing.T) {
 	}
 }
 
+// The end of a song can be much wider than the rest, which is no difference if yours lacks it.
+func TestSidesOfACutSong(t *testing.T) {
+	t.Parallel()
+	middle, side := Mix(Beat(12, 24), Voice(12, 24), 0), Scale(Beat(13, 24), 0.1)
+	side = append(side[:16*Rate:16*Rate], Scale(side[16*Rate:], 9)...)
+	stereo := func(seconds int) *Track {
+		a, b := Cut(middle, 0, float64(seconds)), Cut(side, 0, float64(seconds))
+		return load(t, StereoWAV(t, t.TempDir(), "song.wav", Scale(Mix(a, b, 0), 0.5), Scale(Mix(a, Scale(b, -1), 0), 0.5)))
+	}
+	info := Info{Codec: "MP3", Kbps: 320, Channels: 2, Rate: Rate}
+	c := compare(t, stereo(16), stereo(24))
+	if c.Sameness != Same || c.MissingEnd < 7 || c.Detail.Stereo != StereoSame || c.Detail.OtherSides(info, info) {
+		t.Errorf("%+v", c)
+	}
+}
+
 func TestOtherMixes(t *testing.T) {
 	t.Parallel()
 	beat, bass, voice, hats := Beat(1, 10), Bass(1, 10), Voice(1, 9), Hats(1, 10)

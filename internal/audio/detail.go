@@ -227,11 +227,11 @@ func (m *matcher) levels(d *Detail, sync clockwork, from, to float64) {
 }
 
 // width returns the power of what isn't the same on both sides, next to that of the rest,
-// in dB. lean is 1 or -1 if everything comes from one side.
-func (t *Track) width() (width, lean float64) {
+// in dB, between two moments. lean is 1 or -1 if everything comes from one side.
+func (t *Track) width(from, to float64) (width, lean float64) {
 	mm, ms, ss := 1e-12, 0.0, 0.0
-	for i, m := range t.low[:min(len(t.low), len(t.side))] {
-		m, s := float64(m), float64(t.side[i])
+	for i := max(int(from*lowRate), 0); i < min(int(to*lowRate), len(t.low), len(t.side)); i++ {
+		m, s := float64(t.low[i]), float64(t.side[i])
 		mm, ms, ss = mm+m*m, ms+m*s, ss+s*s
 	}
 	return decibels(max(ss-ms*ms/mm, 0) / mm), ms / mm
@@ -243,8 +243,9 @@ const (
 )
 
 func (m *matcher) sides(d *Detail, sync clockwork, from, to float64) {
-	yours, leanYours := m.yours.width()
-	theirs, leanTheirs := m.theirs.width()
+	// Only where both play: what one of them has on top can be wider or narrower.
+	yours, leanYours := m.yours.width(from, to)
+	theirs, leanTheirs := m.theirs.width(sync.theirs(from), sync.theirs(to))
 	d.YoursMono, d.TheirsMono = yours < monoWidth, theirs < monoWidth
 	switch {
 	case !d.YoursMono && theirs < yours-10, math.Abs(leanTheirs) > oneSided && math.Abs(leanYours) < oneSided:

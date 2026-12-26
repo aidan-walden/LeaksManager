@@ -44,7 +44,7 @@ func TestServiceExposesOnlyTheRendererAPI(t *testing.T) {
 	want := []string{
 		"AddCatalogSource", "ApplyUpgrades", "CancelAppleSignIn", "CancelCatalogDownloads", "CancelUpgradeCheck",
 		"ChooseCatalogAlbum", "CleanupFiles", "ClearFinishedCatalogDownloads", "ContinueUpgradeCheck", "CreateAlbum",
-		"CreateArtist", "CreateProducerWithAliases", "CreateSongsWithMetadata", "DeleteAlbum", "DeleteProducer",
+		"CreateArtist", "CreateProducerWithAliases", "CreateSongsWithMetadata", "DecideUpgradesLater", "DeleteAlbum", "DeleteProducer",
 		"DeleteReplacedFiles", "DeleteSong", "DismissUpgrades", "GetAppleAccount", "GetCatalogDownloads",
 		"GetCatalogSongs", "GetCatalogSources", "GetCatalogTab", "GetICloudSync", "GetInitialData", "GetSongsCount",
 		"GetSongsReadable", "GetUpgrades", "PreviewCatalogSource", "RefreshCatalogTab", "RemoveCatalogSource",

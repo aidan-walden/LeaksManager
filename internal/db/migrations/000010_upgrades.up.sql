@@ -36,6 +36,8 @@ CREATE TABLE song_upgrades (
     -- applied:  the song has this file now, or had it before the user undid that
     state TEXT NOT NULL,
     dismissed INTEGER NOT NULL DEFAULT 0,
+    -- What the user was asked to choose between and left for later. NULL if they weren't asked.
+    asked TEXT,
     -- The downloaded file, or NULL if only a browser can get it.
     file TEXT,
     data TEXT NOT NULL, -- models.Upgrade as JSON

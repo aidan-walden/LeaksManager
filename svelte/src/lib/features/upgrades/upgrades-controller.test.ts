@@ -17,6 +17,8 @@ const upgrade = (id: number, more: Partial<Upgrade> = {}) =>
 		reasons: [],
 		drawbacks: [],
 		notes: [],
+		decision: null,
+		asked: false,
 		theirs: { path: 'uploads/catalog/x.mp3' },
 		canTag: true,
 		icloud: '',
@@ -33,9 +35,12 @@ describe('UpgradesController', () => {
 		getUpgrades: vi.fn(),
 		applyUpgrades: vi.fn(),
 		useFileForUpgrade: vi.fn(),
-		undoUpgrade: vi.fn()
+		undoUpgrade: vi.fn(),
+		dismissUpgrades: vi.fn(),
+		decideUpgradesLater: vi.fn()
 	};
 	const onLibraryChange = vi.fn();
+	const isDialogOpen = vi.fn();
 	let upgrades: UpgradesController;
 
 	beforeEach(() => {
@@ -43,7 +48,8 @@ describe('UpgradesController', () => {
 		vi.useFakeTimers();
 		upgrades = new UpgradesController({
 			ipcActions: ipc as unknown as IpcActions,
-			onLibraryChange
+			onLibraryChange,
+			isDialogOpen
 		});
 	});
 	afterEach(() => vi.useRealTimers());
@@ -146,6 +152,218 @@ describe('UpgradesController', () => {
 		fail(new Error('wrong file'));
 		await first;
 		expect(upgrades.busy).toBe(false);
+	});
+});
+
+// Each file of these is better in some way.
+const toChoose = (id: number, more: Partial<Upgrade> = {}) =>
+	upgrade(id, {
+		certainty: 'uncertain',
+		decision: {
+			yours: { pluses: [], minuses: [] },
+			theirs: { pluses: [], minuses: [] },
+			extras: []
+		},
+		...more
+	});
+
+describe('choosing between two files', () => {
+	const ipc = {
+		getUpgrades: vi.fn(),
+		applyUpgrades: vi.fn(),
+		dismissUpgrades: vi.fn(),
+		decideUpgradesLater: vi.fn()
+	};
+	const isDialogOpen = vi.fn();
+	let upgrades: UpgradesController;
+	const shown = () => upgrades.choice?.upgrade.id;
+	const has = (changes: number, ...offers: Upgrade[]) =>
+		ipc.getUpgrades.mockResolvedValue(list(check(changes, changes, { finished: true }), ...offers));
+
+	beforeEach(() => {
+		vi.resetAllMocks();
+		vi.useFakeTimers();
+		isDialogOpen.mockReturnValue(false);
+		ipc.dismissUpgrades.mockResolvedValue(undefined);
+		ipc.decideUpgradesLater.mockResolvedValue(undefined);
+		ipc.applyUpgrades.mockResolvedValue({ applied: 1, failures: [] });
+		upgrades = new UpgradesController({
+			ipcActions: ipc as unknown as IpcActions,
+			onLibraryChange: () => {},
+			isDialogOpen
+		});
+	});
+	afterEach(() => vi.useRealTimers());
+
+	it('asks when the view opens, only about what the user has not seen', async () => {
+		has(1, upgrade(1), toChoose(2, { asked: true }), toChoose(3), toChoose(4));
+		await upgrades.load();
+		expect(upgrades.choosing).toBeNull();
+		upgrades.enter();
+		expect(upgrades.choosing?.ids).toEqual([3, 4]);
+		expect(upgrades.decisions.map(({ id }) => id)).toEqual([2, 3, 4]);
+	});
+
+	it('asks when the list comes after the view', async () => {
+		has(1, toChoose(1));
+		upgrades.enter();
+		expect(upgrades.choosing).toBeNull();
+		await upgrades.load();
+		expect(shown()).toBe(1);
+	});
+
+	it('asks after a check, with its whole list, and not in the middle of it', async () => {
+		has(1);
+		await upgrades.load();
+		upgrades.enter();
+		upgrades.updateCheck(check(2, 1, { state: 'downloading' }));
+		has(3, toChoose(1));
+		upgrades.updateCheck(check(3, 3, { state: 'downloading' }));
+		ipc.getUpgrades.mockResolvedValue(list(check(3, 3, { state: 'downloading' }), toChoose(1)));
+		await vi.runAllTimersAsync();
+		expect(upgrades.decisions).toHaveLength(1);
+		expect(upgrades.choosing).toBeNull();
+		has(5, toChoose(1), toChoose(2));
+		upgrades.updateCheck(check(5, 5, { finished: true }));
+		expect(upgrades.choosing).toBeNull();
+		await vi.runAllTimersAsync();
+		expect(upgrades.choosing?.ids).toEqual([1, 2]);
+	});
+
+	it('waits for the next visit if the check finished elsewhere, or was cancelled', async () => {
+		has(1);
+		await upgrades.load();
+		const leave = upgrades.enter();
+		upgrades.updateCheck(check(2, 1, { state: 'downloading' }));
+		has(3, toChoose(1));
+		upgrades.updateCheck(check(3, 3, { finished: false }));
+		await vi.runAllTimersAsync();
+		expect(upgrades.choosing).toBeNull();
+		leave();
+		upgrades.updateCheck(check(4, 3, { state: 'downloading' }));
+		upgrades.updateCheck(check(5, 3, { finished: true }));
+		expect(upgrades.choosing).toBeNull();
+		upgrades.enter();
+		expect(shown()).toBe(1);
+	});
+
+	it('never covers another dialog', async () => {
+		has(1, toChoose(1));
+		await upgrades.load();
+		isDialogOpen.mockReturnValue(true);
+		const leave = upgrades.enter();
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(upgrades.choosing).toBeNull();
+		isDialogOpen.mockReturnValue(false);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(shown()).toBe(1);
+		leave();
+		expect(upgrades.choosing).toBeNull();
+	});
+
+	it('goes through all answers one by one', async () => {
+		const all = [toChoose(1), toChoose(2), toChoose(3)];
+		has(1, ...all);
+		await upgrades.load();
+		upgrades.enter();
+		has(2, ...all.slice(1));
+		await upgrades.keepMine();
+		expect(ipc.dismissUpgrades).toHaveBeenCalledWith([{ id: 1, revision: 'a' }]);
+		expect(shown()).toBe(2);
+		has(3, all[2]);
+		await upgrades.useTheirs();
+		expect(ipc.applyUpgrades).toHaveBeenCalledWith([{ id: 2, revision: 'a' }]);
+		expect(shown()).toBe(3);
+		upgrades.decideLater();
+		expect(ipc.decideUpgradesLater).toHaveBeenCalledWith([{ id: 3, revision: 'a' }]);
+		expect(upgrades.choosing).toBeNull();
+	});
+
+	it('leaves the rest unasked when the user closes it in the middle', async () => {
+		has(1, toChoose(1), toChoose(2), toChoose(3));
+		await upgrades.load();
+		const leave = upgrades.enter();
+		upgrades.decideLater();
+		upgrades.stopChoosing();
+		expect(ipc.decideUpgradesLater.mock.calls.map(([[{ id }]]) => id)).toEqual([1, 2]);
+		// It doesn't come back by itself, not even when the list loads again.
+		await upgrades.load();
+		expect(upgrades.choosing).toBeNull();
+		leave();
+		upgrades.enter();
+		expect(upgrades.choosing?.ids).toEqual([3]);
+	});
+
+	it('asks again about an offer that changed', async () => {
+		has(1, toChoose(1));
+		await upgrades.load();
+		const leave = upgrades.enter();
+		upgrades.decideLater();
+		leave();
+		has(2, toChoose(1, { revision: 'b' }));
+		await upgrades.load();
+		upgrades.enter();
+		expect(shown()).toBe(1);
+	});
+
+	it('takes no answer for an offer that is gone or another one now', async () => {
+		has(1, toChoose(1), toChoose(2), toChoose(3));
+		await upgrades.load();
+		upgrades.enter();
+		has(2, toChoose(1, { revision: 'b' }), toChoose(3));
+		await upgrades.load();
+		expect(upgrades.choice).toMatchObject({ state: 'changed', upgrade: { revision: 'a' } });
+		await upgrades.keepMine();
+		await upgrades.useTheirs();
+		expect(ipc.dismissUpgrades).not.toHaveBeenCalled();
+		expect(ipc.applyUpgrades).not.toHaveBeenCalled();
+		upgrades.showChangedChoice();
+		expect(upgrades.choice).toMatchObject({ state: 'current', upgrade: { revision: 'b' } });
+
+		has(3, upgrade(1), toChoose(3)); // It isn't one to choose any more.
+		await upgrades.load();
+		expect(upgrades.choice?.state).toBe('gone');
+		upgrades.nextChoice(); // The second one is gone too.
+		expect(shown()).toBe(3);
+		expect(upgrades.choosing?.at).toBe(2);
+		expect(ipc.decideUpgradesLater).not.toHaveBeenCalled();
+	});
+
+	it('stays at a song that failed', async () => {
+		has(1, toChoose(1), toChoose(2));
+		await upgrades.load();
+		upgrades.enter();
+		ipc.applyUpgrades.mockResolvedValue({ applied: 0, failures: [{ title: 'A', error: 'x' }] });
+		await upgrades.useTheirs();
+		expect(shown()).toBe(1);
+		ipc.dismissUpgrades.mockRejectedValue(new Error('x'));
+		await upgrades.keepMine();
+		expect(shown()).toBe(1);
+	});
+
+	it('is not closed while a file is being swapped', async () => {
+		has(1, toChoose(1), toChoose(2));
+		await upgrades.load();
+		upgrades.enter();
+		let finish = (_: unknown) => {};
+		ipc.applyUpgrades.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+		const swap = upgrades.useTheirs();
+		upgrades.stopChoosing();
+		upgrades.decideLater();
+		expect(shown()).toBe(1);
+		expect(ipc.decideUpgradesLater).not.toHaveBeenCalled();
+		finish({ applied: 1, failures: [] });
+		await swap;
+		expect(shown()).toBe(2);
+	});
+
+	it('keeps them out of everything that takes several at once', async () => {
+		has(1, upgrade(1), toChoose(2, { certainty: 'confirmed' }));
+		await upgrades.load();
+		upgrades.toggle(1, true);
+		upgrades.toggle(2, true);
+		expect(upgrades.chosen.map(({ id }) => id)).toEqual([1]);
+		expect(upgrades.confirmed.map(({ id }) => id)).toEqual([1]);
 	});
 });
 

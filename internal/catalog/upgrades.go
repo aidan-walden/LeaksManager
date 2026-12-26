@@ -638,7 +638,7 @@ func (c *Catalog) examine(ctx context.Context, plan *songPlan, candidate candida
 		return nil, "", err
 	}
 	result := c.newUpgrade(*plan, candidate)
-	result.Certainty, result.Offset, result.CanTag = v.certainty, v.offset, format.CanTag
+	result.Certainty, result.Offset, result.CanTag, result.Decision = v.certainty, v.offset, format.CanTag, v.decision
 	result.Reasons, result.Drawbacks, result.Notes = nonNil(v.reasons), nonNil(v.drawbacks), nonNil(v.notes)
 	result.Theirs = theirs.describe(storedPath)
 	if err := c.saveUpgradeLocked(ctx, plan.song, candidate, "offer", &result); err != nil {
@@ -846,6 +846,7 @@ type offer struct {
 	storedUpgrade
 	songPath    string // that it was compared with
 	fingerprint string
+	asked       *string
 }
 
 const (
@@ -938,7 +939,7 @@ func (c *Catalog) reviewAfterRefresh(ctx context.Context) {
 
 // storedOffers returns the offers that still hold: for songs that have the same file.
 func (c *Catalog) storedOffers(ctx context.Context, where string, args ...any) ([]offer, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT u.id, u.data, s.filepath, u.fingerprint FROM song_upgrades u JOIN songs s ON s.id = u.song_id
+	rows, err := c.db.QueryContext(ctx, `SELECT u.id, u.data, s.filepath, u.fingerprint, u.asked FROM song_upgrades u JOIN songs s ON s.id = u.song_id
 		WHERE u.state = 'offer' AND u.dismissed = 0 AND u.data ->> '$.yours.path' = s.filepath AND `+where+` ORDER BY u.id`, args...)
 	if err != nil {
 		return nil, err
@@ -949,7 +950,7 @@ func (c *Catalog) storedOffers(ctx context.Context, where string, args ...any) (
 		var o offer
 		var id int64
 		var data string
-		if err := rows.Scan(&id, &data, &o.songPath, &o.fingerprint); err != nil {
+		if err := rows.Scan(&id, &data, &o.songPath, &o.fingerprint, &o.asked); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(data), &o.storedUpgrade); err != nil {
@@ -981,12 +982,24 @@ func (o offer) current(s library.UpgradeSong) models.Upgrade {
 	u := o.Upgrade
 	if o.SongName != nameOf(s) {
 		doubt(&u, noteRenamed)
+		u.Decision = nil // What if it isn't the same song?
 	}
-	u.Revision = ""
+	u.Revision, u.Asked = "", false
 	data, _ := json.Marshal(u) // can't fail: it was JSON before
 	u.Revision = hashKey(string(data))
+	u.Asked = u.Decision != nil && o.asked != nil && *o.asked == question(u)
 	return u
 }
+
+// question changes if the user has something else to choose between. Another copy of the same
+// file or a new note is no reason to ask again.
+func question(u models.Upgrade) string {
+	u.Theirs.Path = nil
+	data, _ := json.Marshal([]any{u.Yours, u.Theirs, u.Decision})
+	return hashKey(string(data))
+}
+
+var errOfferChanged = errors.New("this upgrade changed in the meantime: look at it again")
 
 // chosen returns an offer if it is still the one that the user saw.
 func (c *Catalog) chosen(ctx context.Context, choice models.UpgradeChoice) (o offer, title string, err error) {
@@ -1003,8 +1016,10 @@ func (c *Catalog) chosen(ctx context.Context, choice models.UpgradeChoice) (o of
 		return o, title, library.ErrSongChanged
 	}
 	title = songs[0].Title
-	if o.current(songs[0]).Revision != choice.Revision {
-		return o, title, errors.New("this upgrade changed in the meantime: look at it again")
+	current := o.current(songs[0])
+	o.Decision = current.Decision
+	if current.Revision != choice.Revision {
+		return o, title, errOfferChanged
 	}
 	return o, title, nil
 }
@@ -1058,7 +1073,7 @@ func (c *Catalog) TakeUpgrades(ctx context.Context, choices []models.UpgradeChoi
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		title, err := c.takeUpgrade(ctx, choice)
+		title, err := c.takeUpgrade(ctx, choice, len(choices) == 1)
 		if err != nil {
 			slog.WarnContext(ctx, "upgrade a song", "upgrade", choice.ID, "err", err)
 			result.Failures = append(result.Failures, models.UpgradeFailure{Title: title, Error: err.Error()})
@@ -1069,12 +1084,15 @@ func (c *Catalog) TakeUpgrades(ctx context.Context, choices []models.UpgradeChoi
 	return result, nil
 }
 
-func (c *Catalog) takeUpgrade(ctx context.Context, choice models.UpgradeChoice) (title string, err error) {
+func (c *Catalog) takeUpgrade(ctx context.Context, choice models.UpgradeChoice, alone bool) (title string, err error) {
 	c.upgrades.work.Lock()
 	defer c.upgrades.work.Unlock()
 	o, title, err := c.chosen(ctx, choice)
 	if err != nil {
 		return title, err
+	}
+	if o.Decision != nil && !alone {
+		return title, errors.New("each file is better in some way: choose one for this song by itself")
 	}
 	if o.Theirs.Path == nil {
 		return title, errors.New("this file has to be downloaded in the browser first")
@@ -1106,6 +1124,27 @@ func (c *Catalog) DismissUpgrades(ctx context.Context, choices []models.UpgradeC
 			return err
 		}
 		if err := c.retire(ctx, `id = ?`, `dismissed = 1`, o.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DecideUpgradesLater notes that the user saw the choice between two files and left it open, so
+// that nobody asks again. The offers stay.
+func (c *Catalog) DecideUpgradesLater(ctx context.Context, choices []models.UpgradeChoice) error {
+	c.upgrades.work.Lock()
+	defer c.upgrades.work.Unlock()
+	defer c.upgrades.changed()
+	for _, choice := range choices {
+		o, _, err := c.chosen(ctx, choice)
+		if errors.Is(err, library.ErrSongChanged) || errors.Is(err, errOfferChanged) {
+			continue // They haven't seen what it is now.
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := c.db.ExecContext(ctx, `UPDATE song_upgrades SET asked = ? WHERE id = ?`, question(o.Upgrade), o.ID); err != nil {
 			return err
 		}
 	}

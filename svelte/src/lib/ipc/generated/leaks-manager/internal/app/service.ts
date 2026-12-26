@@ -90,6 +90,13 @@ export function CreateSongsWithMetadata(input: models$0.CreateSongsWithMetadataI
     return $Call.ByID(2105270387, input);
 }
 
+/**
+ * DecideUpgradesLater keeps offers in the list that the user was asked about.
+ */
+export function DecideUpgradesLater(choices: models$0.UpgradeChoice[] | null): $CancellablePromise<void> {
+    return $Call.ByID(3597022233, choices);
+}
+
 export function DeleteAlbum(albumID: number): $CancellablePromise<models$0.BatchResult> {
     return $Call.ByID(3444675354, albumID);
 }

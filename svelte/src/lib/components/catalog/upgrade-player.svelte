@@ -6,18 +6,22 @@
 	import { formatTime } from '$lib/features/upgrades/format';
 	import { toAssetUrl } from '$lib/utils';
 
+	type Side = 'yours' | 'theirs';
+
 	let {
 		yours,
 		theirs,
-		offset
+		offset,
+		names = { yours: 'Yours', theirs: 'New' },
+		class: className
 	}: {
 		yours: string;
 		theirs: string;
 		// How many seconds into the new file the user's one starts.
 		offset: number;
+		names?: Record<Side, string>;
+		class?: string;
 	} = $props();
-
-	type Side = 'yours' | 'theirs';
 
 	let side = $state<Side>('theirs');
 	let playing = $state(false);
@@ -28,8 +32,6 @@
 	// Where to go on in the current file once it is loaded.
 	let waiting = $state.raw<{ at: number; play: boolean } | null>(null);
 	const players: Partial<Record<Side, HTMLAudioElement>> = $state({});
-
-	const names: Record<Side, string> = { yours: 'Yours', theirs: 'New' };
 
 	// WebKitGTK can't play from Wails's own URL scheme, so the files are loaded first.
 	onMount(() => {
@@ -59,6 +61,16 @@
 		if (!player) return;
 		if (playing) player.pause();
 		else void player.play().catch(() => (problems[side] = true));
+	}
+
+	// Plays one of the files from a moment on its own clock.
+	export function listen(to: Side, at: number) {
+		if (to !== side) {
+			players[side]?.pause();
+			playing = false;
+			side = to;
+		}
+		goTo(at, true);
 	}
 
 	// Goes on in the other file, at the same moment of the song.
@@ -97,7 +109,7 @@
 	}
 </script>
 
-<div class="flex items-center gap-3 rounded bg-muted p-3 sm:ml-7">
+<div class={['flex items-center gap-3 rounded bg-muted p-3', className]}>
 	{#each ['yours', 'theirs'] as const as name (name)}
 		<audio
 			bind:this={players[name]}

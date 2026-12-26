@@ -37,42 +37,54 @@ export function describeCheck(check: UpgradeCheck): string {
 	}
 }
 
+// Collects the sentences that apply to some of the upgrades.
+function collect(upgrades: Upgrade[]) {
+	const texts: string[] = [];
+	const add = (test: (upgrade: Upgrade) => boolean, text: string) => {
+		const n = upgrades.filter(test).length;
+		if (n > 0) texts.push(upgrades.length === 1 ? text : `${plural(n, 'song')}: ${text}`);
+	};
+	return { texts, add };
+}
+
 // What the user has to know before the files are swapped, besides what the list shows.
 export function upgradeWarnings(upgrades: Upgrade[]): string[] {
-	const count = (test: (upgrade: Upgrade) => boolean) => upgrades.filter(test).length;
-	const about = (n: number, text: string) =>
-		upgrades.length === 1 ? text : `${plural(n, 'song')}: ${text}`;
-	const warnings: string[] = [];
-	const add = (n: number, text: string) => n > 0 && warnings.push(about(n, text));
+	const { texts, add } = collect(upgrades);
 
 	add(
-		count(({ drawbacks, canTag }) => drawbacks.length > (canTag ? 0 : 1)),
+		({ drawbacks, canTag }) => drawbacks.length > (canTag ? 0 : 1),
 		'The new file is worse in some way. See its drawbacks in the list.'
 	);
 	add(
-		count(({ certainty }) => certainty === 'uncertain' || certainty === 'unchecked'),
+		({ certainty }) => certainty === 'uncertain' || certainty === 'unchecked',
 		"The app isn't certain that the new file is the same recording and better. Listen to it first."
 	);
+	return [...texts, ...upgradeEffects(upgrades)];
+}
+
+// What a swap does besides changing the sound.
+export function upgradeEffects(upgrades: Upgrade[]): string[] {
+	const { texts, add } = collect(upgrades);
 	add(
-		count(({ canTag }) => !canTag),
+		({ canTag }) => !canTag,
 		"The new format can't carry the title, artwork and other details. They stay in this app only."
 	);
 	add(
-		count(({ icloud }) => icloud === 'replaced'),
+		({ icloud }) => icloud === 'replaced',
 		'The next sync uploads the new audio to iCloud as a new track, and then deletes the old one there. ' +
 			'The song loses its play count, its place in Apple Music playlists and maybe its rating. Undoing the upgrade doesn’t bring those back.'
 	);
 	add(
-		count(({ icloud }) => icloud === 'format'),
+		({ icloud }) => icloud === 'format',
 		"iCloud doesn't take the new format, so the old audio stays there."
 	);
 	add(
-		count(({ icloud }) => icloud === 'unknown'),
+		({ icloud }) => icloud === 'unknown',
 		"The app doesn't know which song in iCloud this is, so the old audio stays there."
 	);
 	add(
-		count(({ inMusicApp }) => inMusicApp),
+		({ inMusicApp }) => inMusicApp,
 		'The Music app on this Mac keeps the old audio, and the old file stays where it is for that.'
 	);
-	return warnings;
+	return texts;
 }

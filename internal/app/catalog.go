@@ -109,6 +109,11 @@ func (s *Service) DismissUpgrades(ctx context.Context, choices []models.UpgradeC
 	return s.catalog.DismissUpgrades(ctx, choices)
 }
 
+// DecideUpgradesLater keeps offers in the list that the user was asked about.
+func (s *Service) DecideUpgradesLater(ctx context.Context, choices []models.UpgradeChoice) error {
+	return s.catalog.DecideUpgradesLater(ctx, choices)
+}
+
 // UseFileForUpgrade takes a file that the user downloaded in the browser for an upgrade.
 func (s *Service) UseFileForUpgrade(ctx context.Context, id int64, file StagedUpload) error {
 	data, err := s.staged.take(file.UploadID)

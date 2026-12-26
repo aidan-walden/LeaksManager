@@ -35,6 +35,7 @@ type verdict struct {
 	reasons, drawbacks, notes []string
 	offset                    float64
 	rejection                 string
+	decision                  *models.UpgradeDecision // if only the user can choose
 }
 
 // judge decides whether a file is an upgrade. Only what is certain counts as confirmed:
@@ -205,6 +206,7 @@ func judge(c candidate, yours, theirs *audioFile, compared audio.Comparison) (v 
 	default:
 		v.certainty = models.UpgradeConfirmed
 	}
+	v.decision = decide(c, yours, theirs, compared, quality)
 	if !canTag {
 		v.drawbacks = append(v.drawbacks, untaggable)
 		if v.certainty == models.UpgradeConfirmed {

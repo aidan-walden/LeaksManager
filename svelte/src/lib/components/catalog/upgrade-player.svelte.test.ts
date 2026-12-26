@@ -84,3 +84,20 @@ it('keeps the moment when the user goes back before the other file is there', ()
 	expect(theirs.currentTime).toBe(42);
 	expect(play).not.toHaveBeenCalled();
 });
+
+it('plays a part that only one file has, also before it is loaded', () => {
+	const [yours, theirs] = players();
+	const { listen } = mounted as { listen: (side: string, at: number) => void };
+	load(theirs, 105);
+	listen('theirs', 90);
+	flushSync();
+	expect(theirs.currentTime).toBe(90);
+	expect(play.mock.contexts.at(-1)).toBe(theirs);
+	listen('yours', 0);
+	flushSync();
+	expect(pause.mock.contexts.at(-1)).toBe(theirs);
+	expect(play).toHaveBeenCalledTimes(1);
+	load(yours, 100);
+	expect(play.mock.contexts.at(-1)).toBe(yours);
+	expect(yours.currentTime).toBe(0);
+});
