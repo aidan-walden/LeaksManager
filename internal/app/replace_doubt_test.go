@@ -96,6 +96,7 @@ func contains(t *testing.T, what, got, want string) {
 	}
 }
 
+// Then the song gets a track of its own, and the other one keeps the old track.
 func TestATrackOfAnotherSongIsNotDeleted(t *testing.T) {
 	const share = `UPDATE songs SET icloud_id = ? WHERE id != ?`
 	setup := func(t *testing.T) upgradedApp {
@@ -107,17 +108,21 @@ func TestATrackOfAnotherSongIsNotDeleted(t *testing.T) {
 		a := setup(t)
 		a.exec(share, a.old.UniversalID, a.id)
 		a.rename("Song", "Renamed")
-		contains(t, "message", messages(a.push()), "another song here has the same track")
-		check(t, "uploads", len(a.fake.uploads), 0)
+		check(t, "message", strings.TrimSpace(messages(a.push())), "")
+		check(t, "uploads", len(a.fake.uploads), 1)
 		check(t, "deleted", len(a.fake.removals), 0)
+		check(t, "the song's track", *a.current().ICloudID, "i.a2")
+		check(t, "the edit", a.fake.track("i.a2").Title, "Renamed")
+		check(t, "failures", a.push().FailureCount, 0)
 		check(t, "songs", len(a.songs()), 2)
-		check(t, "the edit", a.fake.track(a.old.UniversalID).Title, "Renamed")
+		check(t, "tracks", len(a.fake.tracks), 2)
+		check(t, "to push", len(a.unsynced()), 0)
 	})
 	t.Run("since the upload", func(t *testing.T) {
 		a := setup(t)
 		a.exec(`UPDATE songs SET synced = 1 WHERE id != ?`, a.id)
 		a.fake.onWrite = func() { a.exec(share, a.old.UniversalID, a.id) }
-		contains(t, "message", messages(a.push()), "another song here has the same track")
+		check(t, "message", strings.TrimSpace(messages(a.push())), "")
 		a.pull()
 		a.push()
 		a.pull()
@@ -155,9 +160,13 @@ func TestTwoSongsWithOneName(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			check(t, "uploads", len(fake.uploads), tracks-1)
+			check(t, "uploads", len(fake.uploads), 1)
 			check(t, "deleted", len(fake.removals), tracks-1)
-			check(t, "failures", result.FailureCount, 2-tracks)
+			check(t, "failures", result.FailureCount, 0)
+			check(t, "to push", len(a.unsynced()), 0)
+			check(t, "tracks", len(fake.tracks), 2)
+			songs = a.songs()
+			check(t, "one track for both in the end", *songs[0].ICloudID == *songs[1].ICloudID, false)
 		})
 	}
 }

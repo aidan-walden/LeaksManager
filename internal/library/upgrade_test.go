@@ -17,7 +17,7 @@ import (
 func (f fixture) dump() map[string]string {
 	f.t.Helper()
 	tables, err := queryAll(f.ctx, f.db, func(s *string) []any { return []any{s} },
-		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('replaced_files', 'catalog_downloads')`)
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('replaced_files', 'earlier_audio', 'catalog_downloads')`)
 	must(f.t, tables, err)
 	all := map[string]string{}
 	for _, table := range tables {
@@ -221,4 +221,35 @@ func TestUpgradeOfASongInTheMusicApp(t *testing.T) {
 	}
 	noErr(t, f.UndoReplaceAudio(f.ctx, id))
 	equal(t, "path", f.readable(id).Filepath, old)
+}
+
+// Audio that iCloud never got as this song is no reason to replace a track that has it.
+func TestOnlyAudioThatWasPushedIsEarlierAudio(t *testing.T) {
+	f := newFixture(t)
+	id, first := f.taggedSong()
+	earlier := func() (files []string) {
+		_, all, err := f.SongAudio(f.ctx, id)
+		noErr(t, err)
+		for _, a := range all {
+			files = append(files, a.File)
+		}
+		return files
+	}
+	upgrade := func(name string) string {
+		noErr(t, f.ReplaceAudio(f.ctx, id, f.readable(id).Filepath, f.newAudio(name), nil))
+		return f.readable(id).Filepath
+	}
+	upgrade("mp3-160.mp3")
+	noErr(t, f.UndoReplaceAudio(f.ctx, id))
+	equal(t, "after an undo", earlier(), []string{first})
+
+	added := upgrade("mp3-160.mp3")
+	noErr(t, f.MarkSongSynced(f.ctx, id, "ABC", 0)) // The Music app has it from now on.
+	later := upgrade("aac.m4a")
+	noErr(t, f.MarkSongSynced(f.ctx, id, "ABC", 0)) // It keeps its own file.
+	upgrade("fake-160.mp3")
+	equal(t, "after the Music app got a file", earlier(), []string{first, added})
+	if later == added {
+		t.Error("the same path")
+	}
 }

@@ -1,7 +1,11 @@
 package audio
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +38,53 @@ type Track struct {
 	treble    []complex64 // from 4 to 12 kHz, moved down to zero, at trebleRate
 	frames    []frame     // every frameTime
 	spectra   []float32   // of levelMeter
+}
+
+// Hash identifies the audio of a file: it stays the same whatever happens to the tags, and is
+// another one for every other encode. It also works for clips that are too short to compare.
+func Hash(ctx context.Context, path string) (hash string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			hash, err = "", fmt.Errorf("decode the file: %v", r)
+		}
+	}()
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	d, err := open(f)
+	if err != nil {
+		return "", err
+	}
+	format := d.Format()
+	if format.Channels < 1 || format.Channels > 8 || format.SampleRate < 1 {
+		return "", ErrUnsupported
+	}
+	sum := sha256.New()
+	fmt.Fprintln(sum, format.Channels, format.SampleRate)
+	buf := make([]float32, 8192*format.Channels)
+	raw := make([]byte, 0, 4*len(buf))
+	for frames := 0; ; {
+		n, err := d.Read(buf)
+		if errors.Is(err, io.EOF) {
+			if frames == 0 {
+				return "", errors.New("the file has no audio")
+			}
+			return hex.EncodeToString(sum.Sum(nil)), nil
+		}
+		if err = cmp.Or(err, ctx.Err()); err != nil {
+			return "", err
+		}
+		if frames += n; frames > maxSeconds*format.SampleRate {
+			return "", ErrTooLong
+		}
+		raw = raw[:0]
+		for _, v := range buf[:n*format.Channels] {
+			raw = binary.LittleEndian.AppendUint32(raw, math.Float32bits(v))
+		}
+		sum.Write(raw)
+	}
 }
 
 // Load decodes a whole file.

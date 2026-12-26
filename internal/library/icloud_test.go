@@ -2,6 +2,7 @@ package library
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -298,7 +299,7 @@ func TestLinkByNameTellsSongsWithOneNameApart(t *testing.T) {
 		return f.song(models.CreateSongInput{Name: "Song", AlbumID: ptr(f.album(album, artist)), ArtistIDs: []int64{artist}, Duration: &seconds})
 	}
 	first, second, upgraded := add("One", 100), add("Two", 100), add("Three", 200)
-	_, err := f.db.ExecContext(f.ctx, `INSERT INTO replaced_files (song_id, path, new_path, duration, replaced_at) VALUES (?, 'a', 'b', 100, 1)`, upgraded)
+	_, err := f.db.ExecContext(f.ctx, `INSERT INTO earlier_audio (song_id, path, duration, hash) VALUES (?, 'a', 100, '')`, upgraded)
 	noErr(t, err)
 	f.markAllSynced()
 	track := func(n int, album string) models.ICloudTrack {
@@ -698,4 +699,37 @@ func TestALostUploadIsNotAnOlderTrack(t *testing.T) {
 	equal(t, "iCloud ID", f.readable(id).ICloudID, ptr("i.2"))
 	equal(t, "ignored", f.int(`SELECT COUNT(*) FROM icloud_deleted WHERE track_id = 'i.3'`), 1)
 	equal(t, "uploads left", f.int(`SELECT COUNT(*) FROM icloud_uploads`), 0)
+}
+
+// An upload that didn't turn up in a month never will. So a track that looks like it is the
+// user's, even if nothing has cleaned up since.
+func TestOldUploadsHideNoSongs(t *testing.T) {
+	for days, want := range map[int]int{29: 0, 31: 1} {
+		f := newFixture(t)
+		track := remoteTrack(1, nil)
+		started := time.Now().Add(-time.Duration(days) * 24 * time.Hour).Unix()
+		data, err := json.Marshal(models.ICloudNewVersion{Tags: track.Tags, DurationMS: track.DurationMS, StartedAt: started})
+		noErr(t, err)
+		_, err = f.db.ExecContext(f.ctx, `INSERT INTO icloud_new_versions (account, started_at, data) VALUES (?, ?, ?)`, testAccount, started, string(data))
+		noErr(t, err)
+		f.saveFull(track)
+		f.lookUp(testAccount, models.ICloudUploaded, track.ID)
+		found, err := f.NewICloudTracks(f.ctx, testAccount)
+		noErr(t, err)
+		equal(t, fmt.Sprintf("new songs next to a version of %d days ago", days), len(found), want)
+
+		// The song of this upload was deleted.
+		f = newFixture(t)
+		seen, err := json.Marshal(track.Tags)
+		noErr(t, err)
+		_, err = f.db.ExecContext(f.ctx, `INSERT INTO icloud_uploads (account, duration_ms, seen, base, others, started_at) VALUES (?, ?, ?, '{}', '[]', ?)`,
+			testAccount, track.DurationMS, string(seen), started)
+		noErr(t, err)
+		f.saveFull(track)
+		f.lookUp(testAccount, models.ICloudUploaded, track.ID)
+		noErr(t, f.LinkICloudSongsByName(f.ctx, testAccount))
+		found, err = f.NewICloudTracks(f.ctx, testAccount)
+		noErr(t, err)
+		equal(t, fmt.Sprintf("new songs next to an upload of %d days ago", days), len(found), want)
+	}
 }

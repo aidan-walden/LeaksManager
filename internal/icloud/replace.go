@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,7 +20,7 @@ import (
 
 // Reader is what a Library needs from *Remote to make sure of a track.
 type Reader interface {
-	Lookup(ctx context.Context, ids []string, report func(map[string]models.ICloudLookup) error) error
+	Lookuper
 	Download(ctx context.Context, id string, dst io.Writer) (artworkURL string, err error)
 	TrackArtwork(ctx context.Context, id string) ([]byte, error)
 }
@@ -62,8 +61,18 @@ func (l *Library) Kind(ctx context.Context, id string) (models.ICloudKind, error
 	if l.reader == nil {
 		return "", errNoReader
 	}
+	return KindOf(ctx, l.reader, id)
+}
+
+// Lookuper is what KindOf needs from a *Remote.
+type Lookuper interface {
+	Lookup(ctx context.Context, ids []string, report func(map[string]models.ICloudLookup) error) error
+}
+
+// KindOf asks Apple what a track is.
+func KindOf(ctx context.Context, reader Lookuper, id string) (models.ICloudKind, error) {
 	answer := models.ICloudLookup{Err: errNoReader}
-	err := l.reader.Lookup(ctx, []string{id}, func(found map[string]models.ICloudLookup) error {
+	err := reader.Lookup(ctx, []string{id}, func(found map[string]models.ICloudLookup) error {
 		if a, ok := found[id]; ok {
 			answer = a
 		}
@@ -101,36 +110,6 @@ type NewVersion struct {
 	Full  metadata.Tags
 	Path  string
 	Cover []byte
-}
-
-// UploadFailure says what is left of an upload that certainly failed.
-type UploadFailure struct {
-	// CloudID is of a track without audio that is still there, or 0.
-	CloudID uint32
-	Err     error
-}
-
-func (e *UploadFailure) Error() string { return e.Err.Error() }
-func (e *UploadFailure) Unwrap() error { return e.Err }
-
-// uploadError tells the uploads that certainly failed from those that may have arrived. The SDK
-// has a *PartialUploadError once the audio is on its way. Before that, an answer from Apple, or no
-// connection at all, says that it isn't there.
-func uploadError(err error) error {
-	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok {
-		failure := &UploadFailure{Err: friendly(partial.Err)}
-		if !partial.CleanedUp {
-			failure.CloudID = partial.CloudID
-		}
-		return failure
-	}
-	_, refused := errors.AsType[*cloudlibrary.ProtocolError](err)
-	_, unknownHost := errors.AsType[*net.DNSError](err)
-	network, ok := errors.AsType[*net.OpError](err)
-	if refused || unknownHost || ok && network.Op == "dial" {
-		return &UploadFailure{Err: friendly(err)}
-	}
-	return friendly(err)
 }
 
 // Tags returns the values that a new version will have, and its duration in milliseconds.

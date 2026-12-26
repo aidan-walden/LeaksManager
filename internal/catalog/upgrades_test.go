@@ -385,7 +385,7 @@ func TestUpgradeCheck(t *testing.T) {
 	if list := e.check(); len(list.Upgrades) != 0 {
 		t.Errorf("offered again: %+v", list.Upgrades)
 	}
-	if err := e.UndoUpgrade(e.ctx, better); err != nil {
+	if _, err := e.UndoUpgrade(e.ctx, better); err != nil {
 		t.Fatal(err)
 	}
 	if list := e.check(); len(list.Upgrades) != 0 {

@@ -36,21 +36,23 @@ type Service struct {
 
 func newService(lib *library.Library, staticPath string) *Service {
 	account := icloud.NewAccount(filepath.Join(staticPath, "apple-account"))
-	return &Service{
-		lib: lib,
-		syncer: &applemusic.Syncer{
-			Library:    lib,
-			StaticPath: staticPath,
-			OpenCloud: func(ctx context.Context) (applemusic.CloudLibrary, error) {
-				return account.OpenLibrary(ctx)
-			},
+	syncer := &applemusic.Syncer{
+		Library:    lib,
+		StaticPath: staticPath,
+		OpenCloud: func(ctx context.Context) (applemusic.CloudLibrary, error) {
+			return account.OpenLibrary(ctx)
 		},
+	}
+	return &Service{
+		lib:     lib,
+		syncer:  syncer,
 		account: account,
 		icloudSync: icloudsync.New(icloudsync.Options{
 			Library:    lib,
 			StaticPath: staticPath,
 			Account:    account.Key,
 			Open:       func() (icloudsync.Remote, error) { return account.OpenRemote() },
+			Settle:     func(ctx context.Context, remote icloudsync.Remote) error { return syncer.SettleVersions(ctx, remote) },
 		}),
 		staticPath: staticPath,
 	}

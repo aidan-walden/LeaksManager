@@ -1,3 +1,19 @@
+-- An early development build of the version before this one lacked the two tables. The very first
+-- one lacks columns too: this fails there, instead of leaving a database that doesn't work.
+SELECT base, presence FROM icloud_tracks LIMIT 0;
+CREATE TABLE IF NOT EXISTS icloud_uploads (
+    id INTEGER PRIMARY KEY,
+    account TEXT NOT NULL,
+    song_id INTEGER REFERENCES songs(id) ON DELETE SET NULL,
+    duration_ms INTEGER NOT NULL,
+    seen TEXT NOT NULL,
+    base TEXT NOT NULL,
+    others TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS icloud_albums (
+    album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE
+);
+
 -- What the sheet said about a file when it was downloaded, so that better news shows. NULL
 -- if nobody knows any more.
 ALTER TABLE catalog_downloads ADD COLUMN quality TEXT;
@@ -36,10 +52,24 @@ CREATE TABLE replaced_files (
     new_path TEXT NOT NULL, -- the file that took its place
     duration REAL,
     origin TEXT,            -- the row of catalog_downloads, as JSON
+    -- 1 as soon as iCloud may have new_path as this song: a push sent it, or found it there.
+    in_icloud INTEGER NOT NULL DEFAULT 0,
     deleted INTEGER NOT NULL DEFAULT 0,
     replaced_at INTEGER NOT NULL
 );
 CREATE INDEX replaced_files_song ON replaced_files(song_id);
+
+-- The audio that a song had before. A track in iCloud can have any of it, and is only replaced if
+-- it does. So the file of an upgrade is left out if it never got to iCloud (in_icloud): a track that
+-- has it anyway is another song, above all if the user undid the upgrade because it was the wrong one.
+CREATE TABLE earlier_audio (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    path TEXT NOT NULL, -- where the song had the file, in uploads/. It can be gone.
+    duration REAL,
+    hash TEXT NOT NULL, -- audio.Hash, or '' if the file couldn't be decoded
+    UNIQUE (song_id, path)
+);
 
 -- Tracks in iCloud that still have the audio from before an upgrade. The protocol can't
 -- replace audio, so a new track takes the place of the old one. A row lasts until the old
@@ -49,7 +79,7 @@ CREATE TABLE icloud_replacements (
     account TEXT, -- NULL if the song only has an ID
     away INTEGER NOT NULL DEFAULT 0, -- 1 while the user is signed in to another account
     song_id INTEGER REFERENCES songs(id) ON DELETE SET NULL,
-    had_file TEXT NOT NULL, -- the file that the old track has
+    had_file TEXT NOT NULL, -- the file that the old track has, or '' until the app has listened to it
     -- wanted:    nothing has happened yet
     -- elsewhere: Apple doesn't list the old track. If it does again, this is wanted again.
     -- kept:      the old track can't be replaced. Another upgrade tries again.
@@ -58,6 +88,8 @@ CREATE TABLE icloud_replacements (
     -- linked:    the song has the new track. The old one has to be deleted.
     state TEXT NOT NULL DEFAULT 'wanted',
     old_duration_ms INTEGER NOT NULL DEFAULT 0,
+    -- When Apple first had no file for the old track, or 0. It can't be checked without.
+    no_file_since INTEGER NOT NULL DEFAULT 0,
     -- The upload that the last three states are about.
     version_id INTEGER REFERENCES icloud_new_versions(id) ON DELETE SET NULL
 );
@@ -76,13 +108,19 @@ CREATE TABLE icloud_new_versions (
 -- The file that was sent. If the song has another one by the time that its track is found, the
 -- track has to get that audio.
 ALTER TABLE icloud_uploads ADD COLUMN file TEXT NOT NULL DEFAULT '';
--- When the upload began, or 0 if an earlier version of the app didn't note it. For a while after that the song isn't
--- uploaded again, because Apple's list can lag behind.
+-- When the upload began. For a while after that the song isn't uploaded again, because Apple's
+-- list can lag behind. Nobody noted it for the uploads that are there already, so it is now.
 ALTER TABLE icloud_uploads ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0;
+UPDATE icloud_uploads SET started_at = unixepoch();
 -- 1 if the song got its track from another upload. If this one turns up too, it is ignored.
 ALTER TABLE icloud_uploads ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+-- 1 if its track may have gone to another song with the same name, so that what is found as its
+-- own can be that song's. Then the next push listens to it.
+ALTER TABLE icloud_uploads ADD COLUMN doubt INTEGER NOT NULL DEFAULT 0;
 
--- Apple's name for the artwork of a track, now and when the song got the track. Only the user
--- can change it, in Apple Music.
+-- Apple's name for the artwork of a track, now and when it was that of the song. Only the user
+-- can change it, in Apple Music. artwork_seen is '' until Apple says it, and NULL if nobody knows
+-- whether the two ever had the same artwork.
 ALTER TABLE icloud_tracks ADD COLUMN artwork TEXT NOT NULL DEFAULT '';
-ALTER TABLE icloud_tracks ADD COLUMN artwork_seen TEXT NOT NULL DEFAULT '';
+ALTER TABLE icloud_tracks ADD COLUMN artwork_seen TEXT DEFAULT '';
+UPDATE icloud_tracks SET artwork_seen = NULL;

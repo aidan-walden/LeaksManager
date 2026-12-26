@@ -178,26 +178,26 @@ func (a *Account) OpenRemote() (*Remote, error) {
 		songs: &accountSongs{binding: binding, library: library.New(manager.AMPClient())}}, nil
 }
 
-func (a *Account) openCloud() (*amcore.Manager, *cloudlibrary.Client, error) {
+func (a *Account) openCloud() (*amcore.Manager, watchedCloud, error) {
 	username, err := a.Username()
 	if err != nil {
-		return nil, nil, err
+		return nil, watchedCloud{}, err
 	}
 	if username == "" {
-		return nil, nil, ErrSignedOut
+		return nil, watchedCloud{}, ErrSignedOut
 	}
 	manager, err := a.open()
 	if err != nil {
-		return nil, nil, err
+		return nil, watchedCloud{}, err
 	}
 	client, _, err := manager.Account("")
 	if err != nil {
-		return nil, nil, friendly(err)
+		return nil, watchedCloud{}, friendly(err)
 	}
-	cloud, err := client.CloudLibrary(
+	cloud, err := openWatchedCloud(client,
 		cloudlibrary.WithLibraryName(machineName), cloudlibrary.WithMachineName(machineName))
 	if err != nil {
-		return nil, nil, friendly(err)
+		return nil, watchedCloud{}, friendly(err)
 	}
 	return manager, cloud, nil
 }

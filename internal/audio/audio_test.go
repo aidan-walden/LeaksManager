@@ -14,6 +14,7 @@ import (
 )
 
 // The files in testdata are clipSong, encoded by ffmpeg in mono, which halves the bitrates.
+// Only other-64.mp3 is another song.
 // To make them again, run the tests with MAKE_CLIP=song.wav, and then:
 //
 //	ffmpeg -i song.wav -b:a 64k mp3-64.mp3
@@ -419,5 +420,44 @@ func TestDamagedFiles(t *testing.T) {
 	cancel()
 	if _, err := Load(ctx, "testdata/mp3-64.mp3"); !errors.Is(err, context.Canceled) {
 		t.Errorf("a canceled load: %v", err)
+	}
+}
+
+func TestHashOnlyKnowsTheAudio(t *testing.T) {
+	t.Parallel()
+	hash := func(path string) string {
+		t.Helper()
+		h, err := Hash(t.Context(), path)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return h
+	}
+	seen := map[string]string{}
+	for _, name := range []string{"mp3-64.mp3", "mp3-160.mp3", "fake-160.mp3", "aac.m4a", "vorbis.ogg", "opus.opus", "other-64.mp3"} {
+		h := hash("testdata/" + name)
+		if seen[h] != "" {
+			t.Errorf("%s and %s have one hash", name, seen[h])
+		}
+		seen[h] = name
+	}
+	if hash("testdata/flac.flac") != hash("testdata/alac.m4a") {
+		t.Error("the same samples have two hashes")
+	}
+	data, err := os.ReadFile("testdata/mp3-64.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An ID3v1 tag, after the audio.
+	tagged := filepath.Join(t.TempDir(), "a.mp3")
+	if err := os.WriteFile(tagged, append(data, append([]byte("TAGAnother title"), make([]byte, 112)...)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if hash(tagged) != hash("testdata/mp3-64.mp3") {
+		t.Error("a tag changes the hash")
+	}
+	hash("../metadata/testdata/clip.mp3") // too short to compare
+	if h, err := Hash(t.Context(), "../metadata/testdata/cover.png"); err == nil {
+		t.Errorf("an image has the hash %s", h)
 	}
 }

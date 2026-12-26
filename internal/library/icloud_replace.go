@@ -28,8 +28,7 @@ const forgetUploadAfter = 30 * 24 * time.Hour
 func wantICloudReplacement(ctx context.Context, tx *sql.Tx, songID int64, oldPath, newPath string, durationMS int) error {
 	// Back to what iCloud has, so there is nothing to do. If a new version is there already, both
 	// tracks stay, and the new one never becomes a song.
-	settled, err := queryAll(ctx, tx, func(id *string) []any { return []any{id} }, `DELETE FROM icloud_replacements
-		WHERE song_id = ? AND had_file = ? AND state != 'linked' RETURNING old_track_id`, songID, newPath)
+	settled, err := dropReplacements(ctx, tx, `song_id = ? AND had_file = ? AND state != 'linked'`, songID, newPath)
 	if err != nil {
 		return err
 	}
@@ -37,7 +36,7 @@ func wantICloudReplacement(ctx context.Context, tx *sql.Tx, songID int64, oldPat
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE icloud_replacements SET state = 'wanted' WHERE song_id = ? AND state = 'kept'`, songID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE icloud_replacements SET state = 'wanted', no_file_since = 0 WHERE song_id = ? AND state = 'kept'`, songID); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO icloud_replacements (old_track_id, account, song_id, had_file, old_duration_ms)
@@ -50,27 +49,54 @@ func wantICloudReplacement(ctx context.Context, tx *sql.Tx, songID int64, oldPat
 	return err
 }
 
+// dropReplacements returns the tracks, never nil. Another song that has one of them can want a replacement
+// too, which was missing, because a track has one row.
+func dropReplacements(ctx context.Context, tx *sql.Tx, where string, args ...any) (trackIDs []string, err error) {
+	type row struct {
+		account string
+		songID  int64
+		track   models.ICloudTrack
+	}
+	dropped, err := queryAll(ctx, tx, func(r *row) []any { return []any{&r.account, &r.songID, &r.track.ID, &r.track.DurationMS} },
+		`DELETE FROM icloud_replacements WHERE `+where+` RETURNING COALESCE(account, ''), COALESCE(song_id, 0), old_track_id, old_duration_ms`, args...)
+	if err != nil {
+		return nil, err
+	}
+	trackIDs = []string{}
+	for _, r := range dropped {
+		if err := wantForOthers(ctx, tx, r.account, r.songID, r.track); err != nil {
+			return nil, err
+		}
+		trackIDs = append(trackIDs, r.track.ID)
+	}
+	return trackIDs, nil
+}
+
 // wantLatestAudio is for a track that the song just got, with the audio of sent. The user can
-// have upgraded the song, or undone that, since the upload began.
+// have upgraded the song, or undone that, since the upload began. sent is "" if nobody knows it.
 func wantLatestAudio(ctx context.Context, tx *sql.Tx, account string, songID int64, sent string, track models.ICloudTrack) error {
+	if sent == "" {
+		return wantToListen(ctx, tx, account, songID, track, false)
+	}
 	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO icloud_replacements (old_track_id, account, song_id, had_file, old_duration_ms)
-		SELECT ?1, ?2, id, ?3, ?4 FROM songs WHERE id = ?5 AND filepath != ?3 AND ?3 != ''`, track.ID, account, sent, track.DurationMS, songID)
+		SELECT ?1, ?2, id, ?3, ?4 FROM songs WHERE id = ?5 AND filepath != ?3`, track.ID, account, sent, track.DurationMS, songID)
 	return err
 }
 
-// audioOfTrack returns the file that a track most likely has, if it was found by its name. Call
-// it before the song is linked to it. The song had it when an earlier
-// track of it in the account was up to date. Otherwise it is the oldest file that is as long: an
-// upgrade often doesn't change the length, and only what comes from the app has the new audio.
-func audioOfTrack(ctx context.Context, tx *sql.Tx, account string, songID int64, track models.ICloudTrack) (string, error) {
-	path, err := queryFirst(ctx, tx, func(p *string) []any { return []any{p} }, `SELECT path FROM (
-			SELECT 0 AS place, -t.rowid AS age, COALESCE(r.had_file, s.filepath) AS path FROM icloud_tracks t JOIN songs s ON s.id = t.song_id
-				LEFT JOIN icloud_replacements r ON r.old_track_id = t.track_id WHERE t.song_id = ?1 AND t.account = ?2 AND t.track_id != ?3
-			UNION ALL SELECT 1, id, path FROM replaced_files WHERE song_id = ?1 AND ABS(duration * 1000 - ?4) < ?5
-			UNION ALL SELECT 2, 0, filepath FROM songs WHERE id = ?1) ORDER BY place, age LIMIT 1`,
-		songID, account, track.ID, track.DurationMS, sameLength)
-	return deref(path), err
+// wantToListen is for a track that was there before its song was linked to it. If the song ever
+// had other audio, only a push can tell which one the track has: it listens to the track, and
+// does nothing else if that is what the song has now. doubt is for a track that may be another song's.
+func wantToListen(ctx context.Context, tx *sql.Tx, account string, songID int64, track models.ICloudTrack, doubt bool) error {
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO icloud_replacements (old_track_id, account, song_id, had_file, old_duration_ms)
+		SELECT ?1, NULLIF(?2, ''), id, '', ?3 FROM songs WHERE id = ?4 AND (?5 OR EXISTS (SELECT 1 FROM earlier_audio WHERE song_id = songs.id))`,
+		track.ID, account, track.DurationMS, songID, doubt)
+	return err
 }
+
+// isGivenUp holds for an upload in icloud_new_versions that no replacement counts on any more.
+const isGivenUp = `id NOT IN (SELECT version_id FROM icloud_replacements WHERE version_id IS NOT NULL)`
+
+func forgetUploadsBefore() int64 { return time.Now().Add(-forgetUploadAfter).Unix() }
 
 func queryICloudVersions(ctx context.Context, q db.Querier, where string, args ...any) ([]models.ICloudNewVersion, error) {
 	type row struct {
@@ -95,7 +121,7 @@ func queryICloudVersions(ctx context.Context, q db.Querier, where string, args .
 // mayBeNewVersion returns whether a track without a song may be a new version of one, whose
 // upload isn't confirmed. Until a push finds that out, it must not become a song.
 func mayBeNewVersion(ctx context.Context, q db.Querier, account string) (func(models.ICloudTrack) bool, error) {
-	versions, err := queryICloudVersions(ctx, q, `account = ?`, account)
+	versions, err := queryICloudVersions(ctx, q, `account = ? AND (started_at >= ? OR NOT `+isGivenUp+`)`, account, forgetUploadsBefore())
 	return func(track models.ICloudTrack) bool {
 		return slices.ContainsFunc(versions, func(v models.ICloudNewVersion) bool { return v.MayBe(track) })
 	}, err
@@ -108,8 +134,10 @@ func (l *Library) ICloudReplacements(ctx context.Context, account string, songID
 		models.ICloudReplacement
 		version *int64
 	}
-	rows, err := queryAll(ctx, l.db, func(r *row) []any { return []any{&r.OldID, &r.HadFile, &r.State, &r.OldDurationMS, &r.version} },
-		`SELECT old_track_id, had_file, state, old_duration_ms, version_id FROM icloud_replacements
+	rows, err := queryAll(ctx, l.db, func(r *row) []any {
+		return []any{&r.OldID, &r.HadFile, &r.State, &r.OldDurationMS, &r.NoFileSince, &r.version}
+	},
+		`SELECT old_track_id, had_file, state, old_duration_ms, no_file_since, version_id FROM icloud_replacements
 		 WHERE song_id = ?1 AND COALESCE(account, ?2) = ?2 AND state NOT IN ('elsewhere', 'kept')
 			AND NOT (state = 'wanted' AND EXISTS (SELECT 1 FROM songs WHERE id = ?1 AND (`+notUploadable+`)))
 		 ORDER BY state = 'wanted', rowid`, songID, account)
@@ -147,7 +175,7 @@ func (l *Library) RefreshICloudReplacements(ctx context.Context, account string,
 			return err
 		}
 		// The user deleted these songs here, which leaves iCloud as it is.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM icloud_replacements WHERE song_id IS NULL`); err != nil {
+		if _, err := dropReplacements(ctx, tx, `song_id IS NULL`); err != nil {
 			return err
 		}
 		return seeReplacements(ctx, tx, account)
@@ -174,8 +202,12 @@ func (l *Library) StartICloudVersion(ctx context.Context, account string, r *mod
 			return err
 		}
 		r.State = models.ReplacementUploading
-		return checkReplaced(tx.ExecContext(ctx, `UPDATE icloud_replacements SET state = ?, version_id = ?, old_duration_ms = ?
-			WHERE old_track_id = ? AND state = 'wanted' AND song_id IS NOT NULL`, r.State, r.Version.ID, r.OldDurationMS, r.OldID))
+		if err := checkReplaced(tx.ExecContext(ctx, `UPDATE icloud_replacements SET state = ?, version_id = ?, old_duration_ms = ?, had_file = ?
+			WHERE old_track_id = ? AND state = 'wanted' AND song_id IS NOT NULL`, r.State, r.Version.ID, r.OldDurationMS, r.HadFile, r.OldID)); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE replaced_files SET in_icloud = 1 WHERE new_path = ?`, r.Version.File)
+		return err
 	})
 }
 
@@ -208,7 +240,7 @@ func saveICloudVersion(ctx context.Context, q db.Querier, v models.ICloudNewVers
 func (l *Library) SaveICloudReplacement(ctx context.Context, r models.ICloudReplacement) error {
 	err := db.InTx(ctx, l.db, func(tx *sql.Tx) error {
 		if r.Version == nil {
-			return checkReplaced(tx.ExecContext(ctx, `UPDATE icloud_replacements SET state = ?, version_id = NULL WHERE old_track_id = ?`, r.State, r.OldID))
+			return checkReplaced(tx.ExecContext(ctx, `UPDATE icloud_replacements SET state = ?, version_id = NULL, no_file_since = ? WHERE old_track_id = ?`, r.State, r.NoFileSince, r.OldID))
 		}
 		if err := saveICloudVersion(ctx, tx, *r.Version); err != nil {
 			return err
@@ -226,8 +258,7 @@ func (l *Library) SaveICloudReplacement(ctx context.Context, r models.ICloudRepl
 // ICloudVersions lists the uploads that a replacement counts on, and those that none does any
 // more, but that can still turn up.
 func (l *Library) ICloudVersions(ctx context.Context, account string) (active, givenUp []models.ICloudNewVersion, err error) {
-	const isGivenUp = `id NOT IN (SELECT version_id FROM icloud_replacements WHERE version_id IS NOT NULL)`
-	old, err := queryICloudVersions(ctx, l.db, `started_at < ? AND `+isGivenUp, time.Now().Add(-forgetUploadAfter).Unix())
+	old, err := queryICloudVersions(ctx, l.db, `started_at < ? AND `+isGivenUp, forgetUploadsBefore())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -277,15 +308,21 @@ func (l *Library) ICloudTrackInUse(ctx context.Context, trackID string, exceptSo
 	return used, err
 }
 
+// FilesOfICloudTrack returns the stored paths of the songs that have a track, except for one song.
+func (l *Library) FilesOfICloudTrack(ctx context.Context, trackID string, exceptSongID int64) ([]string, error) {
+	return queryAll(ctx, l.db, func(p *string) []any { return []any{p} }, `SELECT filepath FROM songs WHERE id != ?2 AND id IN (
+		SELECT id FROM songs WHERE icloud_id = ?1 UNION SELECT song_id FROM icloud_tracks WHERE track_id = ?1)`, trackID, exceptSongID)
+}
+
 const usersOfTrack = `SELECT 1 FROM songs WHERE icloud_id = ?1 AND id != ?2
 	UNION ALL SELECT 1 FROM icloud_tracks WHERE track_id = ?1 AND song_id != ?2`
 
-// ICloudArtworkChanged reports whether the user changed the artwork of a track in Apple Music
-// since the app first saw it.
+// ICloudArtworkChanged reports whether a track may have artwork that the user chose in Apple Music.
+// If nobody knows whether it was ever that of the song, it may.
 func (l *Library) ICloudArtworkChanged(ctx context.Context, account, trackID string) (bool, error) {
 	changed, err := queryFirst(ctx, l.db, func(c *bool) []any { return []any{c} },
-		`SELECT artwork_seen != '' AND artwork != artwork_seen FROM icloud_tracks WHERE account = ? AND track_id = ?`, account, trackID)
-	return deref(changed), err
+		`SELECT artwork_seen IS NOT artwork FROM icloud_tracks WHERE account = ? AND track_id = ?`, account, trackID)
+	return changed == nil || *changed, err
 }
 
 // LinkICloudReplacement moves the song to its new track, after that was confirmed. From here
@@ -333,7 +370,7 @@ func (l *Library) LinkICloudReplacement(ctx context.Context, account string, son
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE icloud_tracks SET song_id = NULL WHERE account = ? AND track_id = ?`, account, r.OldID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE icloud_tracks SET song_id = NULL WHERE account = ? AND track_id = ? AND song_id = ?`, account, r.OldID, songID); err != nil {
 			return err
 		}
 		// What changed here since the upload only went to the old track.
@@ -416,17 +453,87 @@ func unlinkICloudReplacement(ctx context.Context, tx *sql.Tx, account string, so
 // nothing left that can be done about it.
 func (l *Library) FinishICloudReplacement(ctx context.Context, r models.ICloudReplacement) error {
 	err := db.InTx(ctx, l.db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM icloud_replacements WHERE old_track_id = ?`, r.OldID); err != nil {
+		done, err := dropReplacements(ctx, tx, `old_track_id = ?`, r.OldID)
+		if err != nil || len(done) == 0 {
 			return err
 		}
 		// If another song has the old track, that goes on as usual.
-		_, err := tx.ExecContext(ctx, `DELETE FROM icloud_deleted WHERE track_id = ?1 AND EXISTS (`+usersOfTrack+`)`, r.OldID, 0)
+		_, err = tx.ExecContext(ctx, `DELETE FROM icloud_deleted WHERE track_id = ?1 AND EXISTS (`+usersOfTrack+`)`, r.OldID, 0)
 		return err
 	})
 	if err != nil {
 		return err
 	}
+	l.dropUnusedFile(ctx, r.HadFile)
+	if r.Version == nil {
+		return nil
+	}
 	return l.ForgetICloudVersion(ctx, *r.Version)
+}
+
+// wantForOthers is for the songs that still have a track, after a song that shared it got its
+// own one. A track has one row in icloud_replacements, so theirs was missing. A
+// song that never had other audio needs none: otherwise its copies would take turns forever.
+func wantForOthers(ctx context.Context, tx *sql.Tx, account string, exceptSongID int64, track models.ICloudTrack) error {
+	others, err := queryAll(ctx, tx, idDest, `SELECT id FROM songs WHERE icloud_id = ? AND id != ?`, track.ID, exceptSongID)
+	if err != nil {
+		return err
+	}
+	for _, id := range others {
+		if err := wantToListen(ctx, tx, account, id, track, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UnshareICloudTrack is for a song that got other audio while another song has the same track. It
+// makes the song one that isn't in iCloud, so the push uploads it, and leaves the track to the
+// other one. Nothing is deleted there.
+func (l *Library) UnshareICloudTrack(ctx context.Context, account string, songID int64, track models.ICloudTrack) error {
+	return db.InTx(ctx, l.db, func(tx *sql.Tx) error {
+		for _, statement := range []string{
+			`UPDATE songs SET icloud_id = NULL, synced = 0 WHERE id = ?2 AND icloud_id = ?1`,
+			`UPDATE icloud_tracks SET song_id = NULL WHERE track_id = ?1 AND song_id = ?2`,
+			`DELETE FROM icloud_replacements WHERE old_track_id = ?1 AND song_id = ?2`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement, track.ID, songID); err != nil {
+				return err
+			}
+		}
+		if err := linkICloudSongs(ctx, tx, account); err != nil {
+			return err
+		}
+		return wantForOthers(ctx, tx, account, songID, track)
+	})
+}
+
+// SongAudio returns the file that a song has, and those that it had before, the oldest first. The
+// hash of the current one is blank.
+func (l *Library) SongAudio(ctx context.Context, songID int64) (current models.SongAudio, earlier []models.SongAudio, err error) {
+	path := func(p *string) []any { return []any{p} }
+	now, err := queryFirst(ctx, l.db, path, `SELECT filepath FROM songs WHERE id = ?`, songID)
+	if err != nil || now == nil {
+		return current, nil, cmp.Or(err, errors.New("the song was deleted"))
+	}
+	earlier, err = queryAll(ctx, l.db, func(a *models.SongAudio) []any { return []any{&a.File, &a.Hash} },
+		`SELECT path, hash FROM earlier_audio WHERE song_id = ? ORDER BY id`, songID)
+	if err != nil {
+		return current, nil, err
+	}
+	for i := range earlier {
+		if earlier[i].Path, err = l.SongFile(ctx, earlier[i].File); err != nil {
+			return current, nil, err
+		}
+	}
+	current.File = *now
+	current.Path, err = l.SongFile(ctx, *now)
+	return current, earlier, err
+}
+
+// ListedICloudTracks returns the tracks that Apple listed in the last sync to the app.
+func (l *Library) ListedICloudTracks(ctx context.Context, account string) (tracks []models.ICloudTrack, err error) {
+	return queryICloudTracks(ctx, l.db, `account = ? AND presence = 'listed'`, account)
 }
 
 // IgnoreICloudTrack keeps a track that an upload left behind from becoming a song.

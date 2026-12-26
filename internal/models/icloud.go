@@ -100,10 +100,9 @@ type ICloudPush struct {
 	ChangeCount int64
 	Synced      bool   // Apple Music has all of the values.
 	File        string // the stored path of the audio, or "" if nobody knows which one the track has
-	// For a song that has no known track, and may have to be found by its name: the lengths of its
-	// earlier files, and the tracks that other songs with the same name have.
+	// EarlierMS is for a song that has no known track, and may have to be found by its name: the
+	// lengths of its earlier files.
 	EarlierMS []int
-	Others    []string
 }
 
 // ICloudReplacementState says how far the replacement of a track is. The migration that
@@ -122,10 +121,18 @@ const (
 // ICloudReplacement is a track whose audio was replaced in the app, but not in iCloud yet.
 type ICloudReplacement struct {
 	OldID         string
-	HadFile       string // stored path of what the old track has
+	HadFile       string // stored path of what the old track has, or "" if nobody has listened to it yet
 	State         ICloudReplacementState
 	OldDurationMS int
+	NoFileSince   int64             // Unix seconds, or 0: since when Apple has no file for the old track
 	Version       *ICloudNewVersion // for the last three states
+}
+
+// SongAudio is a file that a song has or had.
+type SongAudio struct {
+	File string // stored path
+	Path string // full, or "" if it is gone
+	Hash string // audio.Hash, or "" if nobody knows
 }
 
 // ICloudNewVersion is an upload that is to take the place of a track.
@@ -138,6 +145,7 @@ type ICloudNewVersion struct {
 	DurationMS int
 	File       string // stored path
 	Hash       string // of the whole file, with its tags: the user can edit those later
+	OldAudio   string // audio.Hash of the old track, after its audio was found to be the replaced one
 	// Before has the CloudIDs of similar tracks that are something else.
 	Before []uint32
 	Push   ICloudPush

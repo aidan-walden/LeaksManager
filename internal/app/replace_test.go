@@ -520,7 +520,7 @@ func TestTagsEditedDuringAReplacement(t *testing.T) {
 	a.undo()
 	a.push()
 	// This file is too short to compare, so only its bytes can tell that it arrived.
-	a.upgrade("../metadata/testdata/clip.mp3")
+	a.upgrade("../metadata/testdata/clip.m4a")
 	a.fake.set(func() { a.fake.onWrite = func() { a.rename("Song", "Song 2") } })
 	check(t, "failures", a.push().FailureCount, 0)
 	a.push()

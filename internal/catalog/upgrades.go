@@ -1031,10 +1031,14 @@ func (c *Catalog) DismissUpgrades(ctx context.Context, choices []models.UpgradeC
 	return nil
 }
 
-// UndoUpgrade gives a song the file back that it had before.
-func (c *Catalog) UndoUpgrade(ctx context.Context, songID int64) error {
+// UndoUpgrade gives a song the file back that it had before. It returns whether iCloud may have
+// both versions now, because the new one was already on its way.
+func (c *Catalog) UndoUpgrade(ctx context.Context, songID int64) (twoTracks bool, err error) {
 	defer c.upgrades.changed()
-	return c.lib.UndoReplaceAudio(ctx, songID)
+	if twoTracks, err = c.lib.UndoLeavesTwoTracks(ctx, songID); err != nil {
+		return false, err
+	}
+	return twoTracks, c.lib.UndoReplaceAudio(ctx, songID)
 }
 
 // DeleteReplacedFiles deletes the files from before the upgrades.

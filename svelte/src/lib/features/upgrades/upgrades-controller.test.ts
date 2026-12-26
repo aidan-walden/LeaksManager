@@ -4,7 +4,7 @@ import type { IpcActions } from '$lib/services/ipc-actions.svelte';
 import { describeCheck, describeFile, upgradeWarnings } from './format';
 import { UpgradesController } from './upgrades-controller.svelte';
 
-const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const toasts = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock('svelte-sonner', () => ({ toast: toasts }));
 
 const upgrade = (id: number, more: Partial<Upgrade> = {}) =>
@@ -29,7 +29,12 @@ const list = (status: UpgradeCheck, ...upgrades: Upgrade[]) =>
 	({ check: status, upgrades, replaced: { songs: [], files: 0 } }) as unknown as UpgradeList;
 
 describe('UpgradesController', () => {
-	const ipc = { getUpgrades: vi.fn(), applyUpgrades: vi.fn(), useFileForUpgrade: vi.fn() };
+	const ipc = {
+		getUpgrades: vi.fn(),
+		applyUpgrades: vi.fn(),
+		useFileForUpgrade: vi.fn(),
+		undoUpgrade: vi.fn()
+	};
 	const onLibraryChange = vi.fn();
 	let upgrades: UpgradesController;
 
@@ -118,6 +123,17 @@ describe('UpgradesController', () => {
 		expect(toasts.success).toHaveBeenCalledWith('Upgraded 1 song');
 		expect(toasts.error.mock.calls[0][1].description).toBe('B: gone');
 		expect(onLibraryChange).toHaveBeenCalledTimes(1);
+	});
+
+	it('says when an undo leaves two versions in Apple Music', async () => {
+		ipc.getUpgrades.mockResolvedValue(list(check(1, 1)));
+		ipc.undoUpgrade.mockResolvedValue(false);
+		await upgrades.undo(3);
+		expect(ipc.undoUpgrade).toHaveBeenCalledWith(3);
+		expect(toasts.warning).not.toHaveBeenCalled();
+		ipc.undoUpgrade.mockResolvedValue(true);
+		await upgrades.undo(3);
+		expect(toasts.warning.mock.calls[0][0]).toContain('twice');
 	});
 
 	it('does nothing else while it is busy, and recovers from an error', async () => {

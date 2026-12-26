@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 
+	"leaks-manager/internal/audio"
 	"leaks-manager/internal/db"
 	"leaks-manager/internal/metadata"
 	"leaks-manager/internal/models"
@@ -73,6 +74,7 @@ func (l *Library) ReplaceAudio(ctx context.Context, songID int64, oldPath, newFi
 		return err
 	}
 
+	heard := audioHash(ctx, oldFull)
 	var replacedID int64
 	var inMusicApp bool
 	err = db.InTx(ctx, l.db, func(tx *sql.Tx) error {
@@ -101,7 +103,7 @@ func (l *Library) ReplaceAudio(ctx context.Context, songID int64, oldPath, newFi
 		if err != nil {
 			return err
 		}
-		return setAudio(ctx, tx, songID, song, newPath, after.Duration, cmp.Or(origin, earlier))
+		return setAudio(ctx, tx, songID, song, heard, newPath, after.Duration, cmp.Or(origin, earlier))
 	})
 	if err != nil {
 		storage.CleanupFiles(l.staticPath, []string{newPath})
@@ -114,6 +116,15 @@ func (l *Library) ReplaceAudio(ctx context.Context, songID int64, oldPath, newFi
 		}
 	}
 	return nil
+}
+
+// audioHash returns "" for a file that can't be decoded. Then only its sound can be compared.
+func audioHash(ctx context.Context, fullPath string) string {
+	hash, err := audio.Hash(ctx, fullPath)
+	if err != nil {
+		slog.WarnContext(ctx, "identify the audio of a song", "err", err)
+	}
+	return hash
 }
 
 func copyForUpgrade(staticPath, from string) (string, error) {
@@ -149,16 +160,33 @@ func audioOf(ctx context.Context, q db.Querier, songID int64) (audio songAudio, 
 	return audio, err
 }
 
-// setAudio writes none of the columns that the sync triggers watch: the song's values are
-// still the same in Apple Music.
-func setAudio(ctx context.Context, tx *sql.Tx, songID int64, before songAudio, newPath string, duration *float64, origin *CatalogOrigin) error {
+// setAudio also notes the audio that the song had, whose audioHash is heard, unless that is from an
+// upgrade that iCloud never got. It writes none of the
+// columns that the sync triggers watch: the song's values are still the same in Apple Music.
+func setAudio(ctx context.Context, tx *sql.Tx, songID int64, before songAudio, heard, newPath string, duration *float64, origin *CatalogOrigin) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE songs SET filepath = ?, duration = ?, updated_at = ? WHERE id = ?`, newPath, duration, now(), songID); err != nil {
 		return err
 	}
 	if err := saveOrigin(ctx, tx, songID, origin); err != nil {
 		return err
 	}
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO earlier_audio (song_id, path, duration, hash) SELECT ?1, ?2, ?3, ?4
+		WHERE NOT EXISTS (SELECT 1 FROM replaced_files WHERE song_id = ?1 AND new_path = ?2 AND NOT in_icloud)`,
+		songID, before.path, before.duration, heard)
+	if err != nil {
+		return err
+	}
 	return wantICloudReplacement(ctx, tx, songID, before.path, newPath, int(math.Round(deref(before.duration)*1000)))
+}
+
+// AudioInICloud notes that iCloud may have a file as this song from now on.
+func (l *Library) AudioInICloud(ctx context.Context, songID int64, relPath string) error {
+	return audioInICloud(ctx, l.db, songID, relPath)
+}
+
+func audioInICloud(ctx context.Context, q db.Querier, songID int64, relPath string) error {
+	_, err := q.ExecContext(ctx, `UPDATE replaced_files SET in_icloud = 1 WHERE song_id = ? AND new_path = ?`, songID, relPath)
+	return err
 }
 
 type replacedFile struct {
@@ -198,6 +226,14 @@ func (l *Library) UndoReplaceAudio(ctx context.Context, songID int64) error {
 	return nil
 }
 
+// UndoLeavesTwoTracks reports whether a new version of the song is on its way to iCloud, or there
+// already, that an undo now makes useless. Nobody deletes it there.
+func (l *Library) UndoLeavesTwoTracks(ctx context.Context, songID int64) (two bool, err error) {
+	err = l.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM icloud_replacements WHERE song_id = ?1 AND state IN ('uploading', 'uploaded')
+		AND had_file = (SELECT path FROM replaced_files WHERE song_id = ?1 ORDER BY id DESC LIMIT 1))`, songID).Scan(&two)
+	return two, err
+}
+
 func (l *Library) undoReplaceAudio(ctx context.Context, songID int64) error {
 	files, err := replacedFiles(ctx, l.db, `r.song_id = ?`, songID)
 	if err != nil {
@@ -220,6 +256,10 @@ func (l *Library) undoReplaceAudio(ctx context.Context, songID int64) error {
 			return err
 		}
 	}
+	var heard string
+	if current, err := storage.UploadsFilePath(l.staticPath, old.newPath); err == nil {
+		heard = audioHash(ctx, current)
+	}
 	var origin *CatalogOrigin
 	if old.origin != nil {
 		if err := json.Unmarshal([]byte(*old.origin), &origin); err != nil {
@@ -234,10 +274,11 @@ func (l *Library) undoReplaceAudio(ctx context.Context, songID int64) error {
 		if song.path != old.newPath {
 			return ErrSongChanged
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM replaced_files WHERE id = ?`, old.id); err != nil {
+		if err := setAudio(ctx, tx, songID, song, heard, old.path, old.duration, origin); err != nil {
 			return err
 		}
-		return setAudio(ctx, tx, songID, song, old.path, old.duration, origin)
+		_, err = tx.ExecContext(ctx, `DELETE FROM replaced_files WHERE id = ?`, old.id)
+		return err
 	})
 	if err != nil {
 		return err
@@ -249,12 +290,13 @@ func (l *Library) undoReplaceAudio(ctx context.Context, songID int64) error {
 }
 
 // dropUnusedFile deletes an uploaded file unless a song has it, can get it back, or iCloud
-// is about to.
+// has it or is about to.
 func (l *Library) dropUnusedFile(ctx context.Context, relPath string) {
 	var used bool
 	err := l.db.QueryRowContext(ctx, `SELECT ?1 = '' OR EXISTS (SELECT 1 FROM songs WHERE LTRIM(filepath, '/') = LTRIM(?1, '/'))
 		OR EXISTS (SELECT 1 FROM replaced_files WHERE path = ?1 AND deleted = 0)
-		OR EXISTS (SELECT 1 FROM icloud_new_versions WHERE data ->> '$.File' = ?1)`, relPath).Scan(&used)
+		OR EXISTS (SELECT 1 FROM icloud_new_versions WHERE data ->> '$.File' = ?1)
+		OR EXISTS (SELECT 1 FROM icloud_replacements WHERE had_file = ?1 AND song_id IS NOT NULL)`, relPath).Scan(&used)
 	if err == nil && !used {
 		storage.CleanupFiles(l.staticPath, []string{relPath})
 	}

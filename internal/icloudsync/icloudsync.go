@@ -53,6 +53,9 @@ type Options struct {
 	// Account identifies who is signed in, or returns "".
 	Account func() (string, error)
 	Open    func() (Remote, error)
+	// Settle, if there is one, deals with the uploads that the other direction gave up on. Until
+	// then no similar song comes here.
+	Settle func(ctx context.Context, remote Remote) error
 	// Report gets every new status.
 	Report func(models.ICloudSyncStatus)
 }
@@ -347,6 +350,11 @@ func (s *Syncer) run(ctx context.Context) (progress bool, err error) {
 	}
 	if err := s.applyEdits(ctx, key); err != nil {
 		return false, err
+	}
+	if s.Settle != nil {
+		if err := s.Settle(ctx, remote); err != nil {
+			return false, err
+		}
 	}
 	ids, err := s.Library.ICloudTracksToLookUp(ctx, key)
 	if err != nil {

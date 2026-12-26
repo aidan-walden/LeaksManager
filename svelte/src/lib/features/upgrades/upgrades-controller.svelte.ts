@@ -112,8 +112,15 @@ export class UpgradesController {
 
 	undo(songId: number) {
 		return this.#change(async () => {
-			await this.#ipcActions.undoUpgrade(songId);
+			const twoTracks = await this.#ipcActions.undoUpgrade(songId);
 			toast.success('The song has its old file again');
+			if (twoTracks) {
+				toast.warning('Apple Music may have the song twice now', {
+					description:
+						'The better version was already on its way there. If you see both, delete the one that you don’t want in Apple Music.',
+					duration: Infinity
+				});
+			}
 		}, true);
 	}
 

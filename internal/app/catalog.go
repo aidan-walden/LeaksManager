@@ -118,7 +118,8 @@ func (s *Service) UseFileForUpgrade(ctx context.Context, id int64, file StagedUp
 	return s.catalog.UseDownloadedFile(ctx, id, data)
 }
 
-func (s *Service) UndoUpgrade(ctx context.Context, songID int64) error {
+// UndoUpgrade returns whether Apple Music may have both versions of the song now.
+func (s *Service) UndoUpgrade(ctx context.Context, songID int64) (twoTracks bool, err error) {
 	return s.catalog.UndoUpgrade(ctx, songID)
 }
 

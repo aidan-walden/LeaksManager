@@ -230,6 +230,8 @@ func (c *fakeCloud) Account() string { return "a" }
 
 func (c *fakeCloud) Tracks() []models.ICloudTrack { return make([]models.ICloudTrack, 3) }
 
+func (c *fakeCloud) Track(string) *models.ICloudTrack { return nil }
+
 func (c *fakeCloud) Refresh(context.Context) error { return nil }
 
 func (c *fakeCloud) Push(_ context.Context, song icloud.Song) (models.ICloudTrack, bool, error) {
@@ -238,7 +240,7 @@ func (c *fakeCloud) Push(_ context.Context, song icloud.Song) (models.ICloudTrac
 			return models.ICloudTrack{}, false, err
 		}
 	}
-	song.BeforeUpload = nil // so that songs can be compared
+	song.BeforeUpload, song.Taken = nil, nil // so that songs can be compared
 	c.pushed = append(c.pushed, song)
 	return models.ICloudTrack{ID: "i.1"}, song.ID == "", c.err
 }

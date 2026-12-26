@@ -277,7 +277,7 @@ func (a *fakeApple) Download(_ context.Context, id string, dst io.Writer) (strin
 	a.downloads = append(a.downloads, id)
 	song, uploaded := a.audio[cloudID]
 	_, fromApp := a.artwork[cloudID]
-	noAudio := a.noAudio || fromApp && !uploaded
+	noAudio := fromApp && (a.noAudio || !uploaded)
 	a.mu.Unlock()
 	var err error
 	switch {

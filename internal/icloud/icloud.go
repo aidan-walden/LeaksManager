@@ -50,10 +50,11 @@ type Song struct {
 	// EarlierMS has the lengths of the files that the song had before. Its track can have one
 	// of those.
 	EarlierMS []int
-	// Others are tracks that belong to other songs. Any other one with the song's name goes first.
-	Others []string
-	Path   string
-	Tags   metadata.Tags
+	// Taken reports whether another song has a track, and whether the two have the same audio and
+	// can share it. Any other track with the song's name goes first.
+	Taken func(id string) (taken, shared bool, err error)
+	Path  string
+	Tags  metadata.Tags
 	// BeforeUpload runs only if the song has no track, right before it gets one.
 	BeforeUpload func() error
 }
@@ -98,7 +99,11 @@ func (l *Library) Tracks() []models.ICloudTrack {
 // *UploadFailure, nobody knows whether an upload arrived. The protocol can't change the artwork of
 // an existing track.
 func (l *Library) Push(ctx context.Context, song Song) (track models.ICloudTrack, added bool, err error) {
-	if found := l.find(song); found != nil {
+	found, err := l.find(song)
+	if err != nil {
+		return track, false, err
+	}
+	if found != nil {
 		track, edit := toTrack(*found), song.Edit
 		if edit == nil {
 			edit = fullEdit(song.Tags)
@@ -161,18 +166,19 @@ func (l *Library) uploaded(ctx context.Context, cloudID uint32) models.ICloudTra
 }
 
 // find returns the song's track, or nil. It looks by name only for songs that this app put
-// in Apple Music before: otherwise it could rename an official release of the same song.
-func (l *Library) find(song Song) *cloudlibrary.TrackItem {
+// in Apple Music before: otherwise it could rename an official release of the same song. A song
+// that got other audio never shares a track with another one, because it needs its own.
+func (l *Library) find(song Song) (*cloudlibrary.TrackItem, error) {
 	if song.ID != "" {
 		for i, track := range l.tracks {
 			if track.UniversalID == song.ID {
-				return &l.tracks[i]
+				return &l.tracks[i], nil
 			}
 		}
-		return nil
+		return nil, nil
 	}
 	if !song.InMusicApp {
-		return nil
+		return nil, nil
 	}
 	durations := append([]int{durationMS(song.Path)}, song.EarlierMS...)
 	var shared *cloudlibrary.TrackItem
@@ -181,14 +187,19 @@ func (l *Library) find(song Song) *cloudlibrary.TrackItem {
 			!slices.ContainsFunc(durations, func(ms int) bool { return math.Abs(float64(track.DurationMS)-float64(ms)) < 2000 }) {
 			continue
 		}
-		if !slices.Contains(song.Others, track.UniversalID) {
-			return &l.tracks[i]
+		if song.Taken != nil {
+			if taken, same, err := song.Taken(track.UniversalID); err != nil {
+				return nil, err
+			} else if taken {
+				if shared == nil && same && len(song.EarlierMS) == 0 {
+					shared = &l.tracks[i]
+				}
+				continue
+			}
 		}
-		if shared == nil {
-			shared = &l.tracks[i]
-		}
+		return &l.tracks[i], nil
 	}
-	return shared
+	return shared, nil
 }
 
 // edit changes a track, also in the list, which would otherwise have old values.

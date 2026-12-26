@@ -234,7 +234,10 @@ export function SyncSongsToAppleMusic(): $CancellablePromise<models$0.SyncResult
     return $Call.ByID(2393799873);
 }
 
-export function UndoUpgrade(songID: number): $CancellablePromise<void> {
+/**
+ * UndoUpgrade returns whether Apple Music may have both versions of the song now.
+ */
+export function UndoUpgrade(songID: number): $CancellablePromise<boolean> {
     return $Call.ByID(3587744374, songID);
 }
 

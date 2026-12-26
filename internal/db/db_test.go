@@ -166,3 +166,64 @@ func TestUpgradesCanBeMigratedDownAndUp(t *testing.T) {
 		t.Errorf("the schema became\n%s\ninstead of\n%s", after, before)
 	}
 }
+
+// Two development builds had an unfinished ninth migration.
+func TestDevelopmentDatabases(t *testing.T) {
+	open := func(t *testing.T, script string) (path string, err error) {
+		t.Helper()
+		path = filepath.Join(t.TempDir(), "x.db")
+		conn, err := Open(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		down, err := os.ReadFile("migrations/000010_upgrades.down.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(string(down) + script + `; UPDATE schema_migrations SET version = 9`); err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		conn, err = Open(context.Background(), path)
+		if err == nil {
+			t.Cleanup(func() { conn.Close() })
+			if v := version(t, conn); v != latest {
+				t.Errorf("version = %d", v)
+			}
+			for _, statement := range []string{
+				`INSERT INTO songs (id, name, filepath) VALUES (1, 'leak', 'a.mp3')`,
+				`INSERT INTO albums (id, name) VALUES (1, 'album')`,
+				`INSERT INTO icloud_albums (album_id) VALUES (1)`,
+				`INSERT INTO icloud_uploads (account, song_id, duration_ms, seen, base, others, file, started_at) VALUES ('a', 1, 1, '{}', '{}', '[]', 'f', 1)`,
+			} {
+				if _, err := conn.Exec(statement); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		return path, err
+	}
+	if _, err := open(t, ``); err != nil {
+		t.Errorf("a released one: %v", err)
+	}
+	if _, err := open(t, `DROP TABLE icloud_uploads; DROP TABLE icloud_albums`); err != nil {
+		t.Errorf("one without the two tables: %v", err)
+	}
+	path, err := open(t, `DROP TABLE icloud_uploads; DROP TABLE icloud_albums; ALTER TABLE icloud_tracks DROP COLUMN base`)
+	if err == nil {
+		t.Fatal("one that lacks columns is opened")
+	}
+	// It stays as it was.
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if v := version(t, raw); v != 9 {
+		t.Errorf("version = %d after a failure", v)
+	}
+	var tables int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'icloud_uploads'`).Scan(&tables); err != nil || tables != 0 {
+		t.Errorf("%d tables, %v", tables, err)
+	}
+}
