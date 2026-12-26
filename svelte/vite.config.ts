@@ -19,6 +19,7 @@ export default defineConfig({
 	resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
 	test: {
 		environment: 'jsdom',
-		globals: true
+		globals: true,
+		setupFiles: ['./src/vitest-setup.ts']
 	}
 });
