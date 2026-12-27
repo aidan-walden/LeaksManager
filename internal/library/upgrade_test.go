@@ -2,6 +2,7 @@ package library
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"leaks-manager/internal/audio"
+	"leaks-manager/internal/audio/audiotest"
+	"leaks-manager/internal/metadata"
 	"leaks-manager/internal/models"
 	"leaks-manager/internal/storage"
 )
@@ -100,6 +104,43 @@ func TestReplaceAudio(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A song never gets WAV, which takes no tags and can't be uploaded.
+func TestReplaceAudioConvertsWAV(t *testing.T) {
+	f := newFixture(t)
+	id, old := f.taggedSong()
+	tagsBefore := f.read(old)
+	wav := audiotest.WAV(t, t.TempDir(), "new.wav", audiotest.Beat(1, 3))
+
+	noErr(t, f.ReplaceAudio(f.ctx, id, old, wav, nil))
+	now := f.readable(id).Filepath
+	if !strings.HasSuffix(now, "-My Song.m4a") || !UploadableToICloud(now) {
+		t.Error(now)
+	}
+	want, err := audio.Hash(f.ctx, wav)
+	noErr(t, err)
+	got, err := audio.Hash(f.ctx, f.fullPath(now))
+	equal(t, "the sound", must(t, got, err), want)
+	properties, err := metadata.ReadProperties(f.fullPath(now))
+	equal(t, "format", must(t, properties, err).Codec, "ALAC")
+	tags := f.read(now)
+	if tags.Artwork == nil || tagsBefore.Artwork == nil || tags.Artwork.Data != tagsBefore.Artwork.Data {
+		t.Error("the artwork is gone")
+	}
+	tags.Duration, tagsBefore.Duration = nil, nil
+	equal(t, "the tags", tags, tagsBefore)
+	equal(t, "parts", len(f.files("catalog")), 0)
+
+	// What can't be converted stays as it is.
+	surround := f.bytes(now)[:0]
+	surround = append(surround, "RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x06\x00\x44\xac\x00\x00\x98\x13\x08\x00\x0c\x00\x10\x00data\x98\x13\x08\x00"...)
+	surround = append(surround, make([]byte, 529304)...)
+	binary.LittleEndian.PutUint32(surround[4:], uint32(len(surround)-8))
+	file := filepath.Join(t.TempDir(), "six.wav")
+	noErr(t, os.WriteFile(file, surround, 0o644))
+	noErr(t, f.ReplaceAudio(f.ctx, id, now, file, nil))
+	equal(t, "format", filepath.Ext(f.readable(id).Filepath), ".wav")
 }
 
 func (f fixture) bytes(relPath string) []byte {

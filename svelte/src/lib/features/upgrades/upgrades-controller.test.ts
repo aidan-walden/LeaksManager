@@ -379,6 +379,8 @@ describe('what the user reads', () => {
 		expect(upgradeWarnings([upgrade(1, { inMusicApp: true })])[0]).toContain('Music app');
 		// The format is one drawback, and it has its own warning.
 		expect(upgradeWarnings([upgrade(1, { canTag: false, drawbacks: ['WAV'] })])).toHaveLength(1);
+		const wav = { path: 'a.wav', format: 'WAV', lossless: true, kbps: 1411, seconds: 9 };
+		expect(upgradeWarnings([upgrade(1, { theirs: wav })])[0]).toContain('ALAC');
 		expect(
 			upgradeWarnings([upgrade(1), upgrade(2, { certainty: 'tradeoff', drawbacks: ['shorter'] })])
 		).toEqual(['1 song: The new file is worse in some way. See its drawbacks in the list.']);

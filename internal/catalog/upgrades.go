@@ -679,7 +679,7 @@ func (c *Catalog) checkCandidate(ctx context.Context, plan *songPlan, candidate 
 // deletes the file and says why.
 func (c *Catalog) examine(ctx context.Context, plan *songPlan, candidate candidate, tempPath string) (upgrade *models.Upgrade, rejection string, err error) {
 	defer func() { os.Remove(tempPath) }() // fails harmlessly once the file is moved
-	format, named, err := audiofile.Check(tempPath)
+	_, named, err := audiofile.Check(tempPath)
 	tempPath = named
 	if errors.Is(err, audiofile.ErrWebPage) {
 		return nil, "", errNeedsBrowser
@@ -720,7 +720,7 @@ func (c *Catalog) examine(ctx context.Context, plan *songPlan, candidate candida
 		return nil, "", err
 	}
 	result := c.newUpgrade(*plan, candidate)
-	result.Certainty, result.Offset, result.CanTag, result.Decision = v.certainty, v.offset, format.CanTag, v.decision
+	result.Certainty, result.Offset, result.CanTag, result.Decision = v.certainty, v.offset, theirs.canTag(), v.decision
 	result.Reasons, result.Drawbacks, result.Notes = nonNil(v.reasons), nonNil(v.drawbacks), nonNil(v.notes)
 	result.Theirs = theirs.describe(storedPath)
 	if err := c.saveUpgradeLocked(ctx, plan.song, candidate, "offer", &result); err != nil {
@@ -1041,12 +1041,25 @@ func (c *Catalog) storedOffers(ctx context.Context, where string, args ...any) (
 			return nil, err
 		}
 		o.ID = id
+		knowConversion(&o.Upgrade)
 		if o.Unlisted {
 			doubt(&o.Upgrade, noteUnlisted)
 		}
 		offers = append(offers, o)
 	}
 	return offers, rows.Err()
+}
+
+// knowConversion updates an offer from before the app converted WAV and AIFF.
+func knowConversion(u *models.Upgrade) {
+	if u.CanTag || u.Theirs.Path == nil || !audio.CanConvert(u.Theirs.Format, 2) {
+		return
+	}
+	u.CanTag = true
+	u.Drawbacks = slices.DeleteFunc(u.Drawbacks, func(text string) bool { return strings.HasSuffix(text, untaggableFormat) })
+	if u.Certainty == models.UpgradeTradeOff && len(u.Drawbacks) == 0 {
+		u.Certainty = models.UpgradeUncertain
+	}
 }
 
 func (c *Catalog) offer(ctx context.Context, id int64) (offer, error) {
@@ -1133,7 +1146,8 @@ func (c *Catalog) Upgrades(ctx context.Context) (models.UpgradeList, error) {
 		upgrade := o.current(s)
 		upgrade.Title, upgrade.Artist, upgrade.ArtworkPath, upgrade.InMusicApp = s.Title, strings.Join(s.Artists, ", "), s.ArtworkPath, s.InMusicApp
 		switch {
-		case s.InICloud && upgrade.Theirs.Path != nil && !library.UploadableToICloud(*upgrade.Theirs.Path):
+		case s.InICloud && upgrade.Theirs.Path != nil && !library.UploadableToICloud(*upgrade.Theirs.Path) &&
+			!(upgrade.CanTag && audio.CanConvert(upgrade.Theirs.Format, 2)): // ReplaceAudio converts it.
 			upgrade.ICloud = models.UpgradeWrongFormat
 		case s.InICloud:
 			upgrade.ICloud = models.UpgradeReplacesICloud

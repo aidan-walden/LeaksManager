@@ -14,6 +14,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 
 	"leaks-manager/internal/applemusic"
+	. "leaks-manager/internal/audio/audiotest"
 	"leaks-manager/internal/icloud"
 	"leaks-manager/internal/library"
 	"leaks-manager/internal/models"
@@ -194,6 +195,24 @@ func TestAnUpgradeReplacesTheTrack(t *testing.T) {
 	a.replaced("undo", a.old)
 	check(t, "uploads after an undo", len(a.fake.uploads), 2)
 	check(t, "deleted after an undo", len(a.fake.removals), 2)
+}
+
+// Apple takes no WAV, so the song gets ALAC, and that is what goes to iCloud.
+func TestAnUpgradeToWAVReplacesTheTrack(t *testing.T) {
+	a := newUpgradedApp(t)
+	song := Mix(Scale(Mix(Beat(1, 10), Voice(1, 9), 0.5), 0.7), Bass(1, 10), 0)
+	a.upgrade(WAV(t, t.TempDir(), "new.wav", song))
+	check(t, "the song's file", filepath.Ext(a.current().Filepath), ".m4a")
+	result := a.push()
+	check(t, "failures", result.FailureCount, 0)
+	a.replaced("push", a.old)
+	check(t, "deleted", strings.Join(a.fake.removals, " "), a.old.UniversalID)
+	check(t, "uploads", len(a.fake.uploads), 1)
+	check(t, "the uploaded file", filepath.Ext(a.fake.uploads[0].Filename), ".m4a")
+	a.pull()
+	a.push()
+	a.replaced("later", a.old)
+	check(t, "uploads later", len(a.fake.uploads), 1)
 }
 
 func TestUndoBeforeTheSyncLeavesICloudAlone(t *testing.T) {

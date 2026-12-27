@@ -8,10 +8,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 	"math/cmplx"
 	"os"
+
+	"recursiveai.org/go/oneaudio"
 )
 
 const (
@@ -43,10 +46,15 @@ type Track struct {
 
 // Hash identifies the audio of a file: it stays the same whatever happens to the tags, and is
 // another one for every other encode. It also works for clips that are too short to compare.
-func Hash(ctx context.Context, path string) (hash string, err error) {
+func Hash(ctx context.Context, path string) (string, error) {
+	return hashFile(ctx, path, 0)
+}
+
+// hashFile is Hash for a file with at most so many frames, or 0 for the usual limit.
+func hashFile(ctx context.Context, path string, limit int) (result string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			hash, err = "", fmt.Errorf("decode the file: %v", r)
+			result, err = "", fmt.Errorf("decode the file: %v", r)
 		}
 	}()
 	f, err := os.Open(path)
@@ -62,31 +70,48 @@ func Hash(ctx context.Context, path string) (hash string, err error) {
 	if format.Channels < 1 || format.Channels > 8 || format.SampleRate < 1 {
 		return "", ErrUnsupported
 	}
-	sum := sha256.New()
-	fmt.Fprintln(sum, format.Channels, format.SampleRate)
+	limit = cmp.Or(limit, maxSeconds*format.SampleRate)
+	sum := newSampleHash(format)
 	buf := make([]float32, 8192*format.Channels)
-	raw := make([]byte, 0, 4*len(buf))
 	for frames := 0; ; {
 		n, err := d.Read(buf)
 		if errors.Is(err, io.EOF) {
 			if frames == 0 {
 				return "", errors.New("the file has no audio")
 			}
-			return hex.EncodeToString(sum.Sum(nil)), nil
+			return sum.String(), nil
 		}
 		if err = cmp.Or(err, ctx.Err()); err != nil {
 			return "", err
 		}
-		if frames += n; frames > maxSeconds*format.SampleRate {
+		if frames += n; frames > limit {
 			return "", ErrTooLong
 		}
-		raw = raw[:0]
-		for _, v := range buf[:n*format.Channels] {
-			raw = binary.LittleEndian.AppendUint32(raw, math.Float32bits(v))
-		}
-		sum.Write(raw)
+		sum.add(buf[:n*format.Channels])
 	}
 }
+
+// sampleHash is the sum that Hash returns.
+type sampleHash struct {
+	sum hash.Hash
+	raw []byte
+}
+
+func newSampleHash(format oneaudio.Format) *sampleHash {
+	h := &sampleHash{sum: sha256.New()}
+	fmt.Fprintln(h.sum, format.Channels, format.SampleRate)
+	return h
+}
+
+func (h *sampleHash) add(samples []float32) {
+	h.raw = h.raw[:0]
+	for _, v := range samples {
+		h.raw = binary.LittleEndian.AppendUint32(h.raw, math.Float32bits(v))
+	}
+	h.sum.Write(h.raw)
+}
+
+func (h *sampleHash) String() string { return hex.EncodeToString(h.sum.Sum(nil)) }
 
 // Load decodes a whole file.
 func Load(ctx context.Context, path string) (track *Track, err error) {

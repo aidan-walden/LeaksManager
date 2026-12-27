@@ -188,7 +188,9 @@ func TestJudge(t *testing.T) {
 		{"a sheet without artists", candidate{match: match{unnamed: true}}, low, high, "a.mp3", same, models.UpgradeConfirmed, "128 → 320 kbps"},
 		{"another speed", certain, low, high, "a.mp3", audio.Comparison{OtherSpeed: true}, "", "another speed"},
 		{"an ambiguous match", candidate{}, low, high, "a.mp3", same, models.UpgradeUncertain, "make clear"},
-		{"no tags in the format", certain, low, audio.Info{Codec: "WAV", Lossless: true, Channels: 2, Rate: 44100, Cutoff: 21500}, "a.wav", same, models.UpgradeTradeOff, "can't carry"},
+		{"a format that is converted", certain, low, audio.Info{Codec: "WAV", Lossless: true, Channels: 2, Rate: 44100, Cutoff: 21500}, "a.wav", same, models.UpgradeConfirmed, "lossless WAV"},
+		{"surround sound", certain, low, audio.Info{Codec: "WAV", Lossless: true, Channels: 6, Rate: 44100, Cutoff: 21500}, "a.wav", same, models.UpgradeTradeOff, "can't carry"},
+		{"no tags in the format", certain, low, audio.Info{Codec: "Opus", Kbps: 320, Channels: 2, Rate: 48000, Cutoff: 21500}, "a.opus", same, models.UpgradeTradeOff, "can't carry"},
 	} {
 		v := judge(test.c, &audioFile{info: test.yours, track: &audio.Track{}, secs: 168}, &audioFile{path: test.file, info: test.theirs, track: &audio.Track{}, secs: 180}, test.compared)
 		text := strings.Join(slices.Concat(v.reasons, v.drawbacks, v.notes, []string{v.rejection}), "; ")
@@ -452,6 +454,35 @@ func TestUpgradeFromTheCatalog(t *testing.T) {
 	if o := must(t, songs, err)[0].Origin; o == nil || o.URL != link(2) || o.Availability != "Full" || o.SongKey != first.Key {
 		t.Errorf("%+v", o)
 	}
+}
+
+// An offer of a WAV file from before the app converted those.
+func TestStoredOfferOfWAV(t *testing.T) {
+	e, id, _ := oneOffer(t)
+	if _, err := e.db.Exec(`UPDATE song_upgrades SET data = json_set(data, '$.canTag', json('false'), '$.certainty', 'tradeoff', '$.theirs.format', 'WAV',
+		'$.theirs.path', 'uploads/catalog/upgrade-1.wav', '$.drawbacks', json_array('WAV' || ?))`, untaggableFormat); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.staticPath, "uploads/catalog/upgrade-1.wav"), testBytes(t, audiotest.WAV(t, t.TempDir(), "a.wav", audiotest.Beat(1, 10))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list, err := e.Upgrades(e.ctx)
+	u := must(t, list, err).Upgrades[0]
+	if !u.CanTag || len(u.Drawbacks) != 0 || u.Certainty != models.UpgradeUncertain || u.ICloud == models.UpgradeWrongFormat {
+		t.Fatalf("%+v", u)
+	}
+	result, err := e.TakeUpgrades(e.ctx, choose(u))
+	if must(t, result, err); result.Applied != 1 {
+		t.Fatalf("%+v", result)
+	}
+	songs, err := e.lib.UpgradeSongs(e.ctx, id)
+	equal(t, "file", filepath.Ext(must(t, songs, err)[0].Path), ".m4a")
+}
+
+func testBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	return must(t, data, err)
 }
 
 // oneOffer starts with a song and an offer for it.

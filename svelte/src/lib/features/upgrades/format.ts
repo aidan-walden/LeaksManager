@@ -121,9 +121,18 @@ export function upgradeWarnings(upgrades: Upgrade[]): string[] {
 	return [...texts, ...upgradeEffects(upgrades)];
 }
 
+// Go converts what takes no tags and can't be uploaded to iCloud.
+export function isConverted({ canTag, theirs }: Upgrade): boolean {
+	return canTag && (theirs?.format === 'WAV' || theirs?.format === 'AIFF');
+}
+
 // What a swap does besides changing the sound.
 export function upgradeEffects(upgrades: Upgrade[]): string[] {
 	const { texts, add } = collect(upgrades);
+	add(
+		isConverted,
+		'The app saves WAV and AIFF files as ALAC (.m4a). That sounds exactly the same, and can carry the title, artwork and other details.'
+	);
 	add(
 		({ canTag }) => !canTag,
 		"The new format can't carry the title, artwork and other details. They stay in this app only."

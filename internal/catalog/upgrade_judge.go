@@ -29,6 +29,14 @@ func (f *audioFile) describe(storedPath string) models.UpgradeFile {
 	return models.UpgradeFile{Path: &storedPath, Format: f.info.Codec, Lossless: f.info.Lossless, Kbps: f.info.Kbps, Seconds: f.secs}
 }
 
+// canTag reports whether the song's file will have its tags. ReplaceAudio converts some formats.
+func (f *audioFile) canTag() bool {
+	return metadata.CanWrite(f.path) || audio.CanConvert(f.info.Codec, f.info.Channels)
+}
+
+// untaggableFormat follows the name of a format.
+const untaggableFormat = " files can't carry the title, artwork and other details, so those stay in the library only"
+
 // verdict is what a comparison comes to. An empty certainty means that the file isn't better.
 type verdict struct {
 	certainty                 models.UpgradeCertainty
@@ -41,8 +49,8 @@ type verdict struct {
 // judge decides whether a file is an upgrade. Only what is certain counts as confirmed:
 // everything else is for the user to hear.
 func judge(c candidate, yours, theirs *audioFile, compared audio.Comparison) (v verdict) {
-	canTag := metadata.CanWrite(theirs.path)
-	untaggable := fmt.Sprintf("%s files can't carry the title, artwork and other details, so those stay in the library only", theirs.info.Codec)
+	canTag := theirs.canTag()
+	untaggable := theirs.info.Codec + untaggableFormat
 	if yours.track == nil || theirs.track == nil {
 		// Without the sound there is only what the files and the sheet say.
 		if err := theirs.err; err != nil && !errors.Is(err, audio.ErrUnsupported) && !errors.Is(err, audio.ErrTooLong) && !errors.Is(err, context.DeadlineExceeded) {

@@ -37,7 +37,8 @@ var uploadPrefix = regexp.MustCompile(`^\d+-[0-9a-f]{12}-`)
 
 // ReplaceAudio gives a song another audio file and changes nothing else about it. newFile is
 // a full path, whose extension fits the content; the file itself stays. oldPath is the stored
-// path of the file that the song must still have.
+// path of the file that the song must still have. The song gets WAV and AIFF as ALAC, which
+// sounds the same, takes all tags, and can be uploaded to iCloud.
 //
 // The new file is complete, with the song's tags, before the database points to it, and the
 // old one only moves after that. So the song has a playable file at any moment.
@@ -50,7 +51,7 @@ func (l *Library) ReplaceAudio(ctx context.Context, songID int64, oldPath, newFi
 	if err != nil {
 		return err
 	}
-	part, err := copyForUpgrade(l.staticPath, newFile)
+	part, err := copyForUpgrade(ctx, l.staticPath, newFile)
 	if err != nil {
 		return err
 	}
@@ -127,18 +128,31 @@ func audioHash(ctx context.Context, fullPath string) string {
 	return hash
 }
 
-func copyForUpgrade(staticPath, from string) (string, error) {
+func copyForUpgrade(ctx context.Context, staticPath, from string) (string, error) {
+	switch strings.ToLower(filepath.Ext(from)) {
+	case ".wav", ".aif", ".aiff", ".aifc":
+		part, err := writePart(staticPath, ".m4a", func(dst *os.File) error { return audio.WriteALAC(ctx, dst, from) })
+		if !errors.Is(err, audio.ErrUnsupported) { // Surround sound stays as it is.
+			return part, err
+		}
+	}
 	src, err := os.Open(from)
 	if err != nil {
 		return "", err
 	}
 	defer src.Close()
-	dst, err := os.CreateTemp(filepath.Join(staticPath, storage.UploadsRoot, string(storage.Catalog)), UpgradePartPrefix+"*"+filepath.Ext(from))
+	return writePart(staticPath, filepath.Ext(from), func(dst *os.File) error {
+		_, err := io.Copy(dst, src)
+		return err
+	})
+}
+
+func writePart(staticPath, ext string, write func(dst *os.File) error) (string, error) {
+	dst, err := os.CreateTemp(filepath.Join(staticPath, storage.UploadsRoot, string(storage.Catalog)), UpgradePartPrefix+"*"+ext)
 	if err != nil {
 		return "", err
 	}
-	_, err = io.Copy(dst, src)
-	if err := errors.Join(err, dst.Chmod(0o644), dst.Sync(), dst.Close()); err != nil {
+	if err := errors.Join(write(dst), dst.Chmod(0o644), dst.Sync(), dst.Close()); err != nil {
 		os.Remove(dst.Name())
 		return "", err
 	}

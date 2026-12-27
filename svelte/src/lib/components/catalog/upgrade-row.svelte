@@ -8,7 +8,7 @@
 	import Badge from '$lib/components/ui/badge/badge.svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-	import { certaintyLabels, describeFile } from '$lib/features/upgrades/format';
+	import { certaintyLabels, describeFile, isConverted } from '$lib/features/upgrades/format';
 	import { canApply } from '$lib/features/upgrades/upgrades-controller.svelte';
 	import type { Upgrade } from '$lib/ipc';
 	import { toAssetUrl } from '$lib/utils';
@@ -38,7 +38,9 @@
 	} = $props();
 
 	let fileInput = $state<HTMLInputElement>();
-	const theirs = $derived(describeFile(upgrade.theirs));
+	const theirs = $derived(
+		describeFile(upgrade.theirs) + (isConverted(upgrade) ? ' (saved as ALAC)' : '')
+	);
 </script>
 
 {#snippet points(Icon: typeof CheckIcon, name: string, texts: string[], className: string)}
