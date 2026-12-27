@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1284,17 +1285,25 @@ func newRandomRun(t *testing.T, seed uint64) *randomRun {
 	r.syncedApp = newSyncedApp(t, fake)
 	r.arrived = len(fake.tracks)
 	r.syncer.Now = func() time.Time { return time.Now().Add(r.clock) }
+	// Apple gets its own numbers, because the sync downloads several songs at once.
+	var mu sync.Mutex
+	numbers := rand.New(rand.NewPCG(seed, 1))
+	intN := func(n int) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return numbers.IntN(n)
+	}
 	fake.lag = func() int {
 		if r.calm {
 			return 0
 		}
-		return max(0, r.IntN(8)-3)
+		return max(0, intN(8)-3)
 	}
 	r.signIn(&unreliableApple{fakeApple: fake, failure: func() string {
 		if r.calm {
 			return ""
 		}
-		return []string{"request", "answer", "", "", "", "", "", ""}[r.IntN(8)]
+		return []string{"request", "answer", "", "", "", "", "", ""}[intN(8)]
 	}})
 	t.Cleanup(func() { r.icloudSync.Close() })
 	for i := range 8 {
