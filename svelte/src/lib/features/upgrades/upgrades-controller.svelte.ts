@@ -3,6 +3,7 @@ import { toast } from 'svelte-sonner';
 import { plural } from '$lib/features/catalog/format';
 import type { Upgrade, UpgradeCheck, UpgradeList } from '$lib/ipc';
 import type { IpcActions } from '$lib/services/ipc-actions.svelte';
+import { UpgradePicker } from './upgrade-picker.svelte';
 
 // A check finds offers all the time, so the list only follows every now and then.
 const RELOAD_DELAY = 500;
@@ -60,6 +61,8 @@ export class UpgradesController {
 				this.list.replaced.songs.length > 0 ||
 				this.list.replaced.files > 0)
 	);
+	// Chooses the songs for a check.
+	picker: UpgradePicker;
 	isChecking = $derived(this.check !== null && this.check.state !== 'idle');
 
 	// The offer in the dialog, as it is now, or as the user saw it if it is another one now.
@@ -85,6 +88,7 @@ export class UpgradesController {
 
 	constructor(options: UpgradesOptions) {
 		this.#ipcActions = options.ipcActions;
+		this.picker = new UpgradePicker(options.ipcActions);
 		this.#onLibraryChange = options.onLibraryChange;
 		this.#isDialogOpen = options.isDialogOpen;
 	}
@@ -102,6 +106,7 @@ export class UpgradesController {
 		}
 		this.list = list;
 		this.updateCheck(list.check);
+		if (!this.isChecking) this.picker.refreshSoon();
 		this.#ask();
 	}
 
@@ -111,7 +116,9 @@ export class UpgradesController {
 		// A check that the user cancelled has neither finished nor a problem.
 		const isDone = check.state === 'idle' && (check.finished || check.problems.length > 0);
 		if (this.isChecking && isDone && this.#isVisible) this.#wantsToAsk = true;
+		const isOver = this.isChecking && check.state === 'idle';
 		this.check = check;
+		if (isOver) void this.picker.afterCheck(check);
 		if (check.changes > (this.list?.check.changes ?? 0)) {
 			this.#reloadTimer ??= setTimeout(() => {
 				this.#reloadTimer = undefined;
@@ -215,6 +222,11 @@ export class UpgradesController {
 	}
 
 	start = () => this.#ipcActions.startUpgradeCheck();
+	// Instead of all, after seeing how many that would be.
+	chooseSongs = () => {
+		if (this.isChecking) void this.cancel();
+		void this.picker.open();
+	};
 	continue = () => this.#ipcActions.continueUpgradeCheck();
 	cancel = () => this.#ipcActions.cancelUpgradeCheck();
 

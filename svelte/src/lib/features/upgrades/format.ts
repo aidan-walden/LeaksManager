@@ -1,5 +1,5 @@
 import { plural } from '$lib/features/catalog/format';
-import type { Upgrade, UpgradeCheck } from '$lib/ipc';
+import type { Upgrade, UpgradeCandidate, UpgradeCandidates, UpgradeCheck } from '$lib/ipc';
 
 export const certaintyLabels: Record<Upgrade['certainty'], string> = {
 	confirmed: 'Better',
@@ -22,12 +22,22 @@ export function formatTime(seconds: number): string {
 export function describeCheck(check: UpgradeCheck): string {
 	switch (check.state) {
 		case 'searching':
-			return check.total > 0
-				? `Looking through the sheets: song ${check.done + 1} of ${check.total}`
+			if (check.total > 0) {
+				return `Looking through the sheets: song ${check.done + 1} of ${check.total}`;
+			}
+			return check.chosen > 0
+				? 'Looking through the sheets…'
 				: 'Getting the latest version of your sheets…';
 		case 'downloading':
 			return `Downloading and comparing: song ${Math.min(check.done + 1, check.total)} of ${check.total}`;
 		case 'waiting':
+			// The user chose from what the sheets listed before.
+			if (check.chosen > 0) {
+				return (
+					`Your sheets list more files now. To compare ${plural(check.total, 'song')}, the app ` +
+					`has to download up to ${plural(check.files, 'file')}.`
+				);
+			}
 			return (
 				`${plural(check.total, 'song')} may have a better version. To compare them, the app ` +
 				`has to download up to ${plural(check.files, 'file')}.`
@@ -35,6 +45,55 @@ export function describeCheck(check: UpgradeCheck): string {
 		default:
 			return '';
 	}
+}
+
+// What came of a check that is over.
+export function describeResult(check: UpgradeCheck, offers: number): string {
+	if (check.chosen === 0) {
+		return offers === 0
+			? 'The check is done. No song has a better version in your sheets.'
+			: 'The check is done.';
+	}
+	if (!check.finished) return 'The check stopped. The songs that are left are still selected.';
+	if (check.total === 0) return 'None of the chosen songs has anything new to compare.';
+	const others = check.chosen > check.total ? ' The others have nothing new to compare.' : '';
+	return `The check of ${plural(check.total, 'chosen song')} is done.${others}`;
+}
+
+const candidateLabels: Record<UpgradeCandidate['state'], string> = {
+	new: '',
+	more: 'More to compare',
+	failed: "Couldn't be checked before",
+	broken: "The link didn't work before",
+	done: 'Up to date'
+};
+
+export function candidateLabel({ state, offered }: UpgradeCandidate): string {
+	return state === 'done' && offered ? 'Up to date, has an upgrade' : candidateLabels[state];
+}
+
+export function describeClaim({
+	sheetTitle,
+	sheetName,
+	quality,
+	availability,
+	length
+}: UpgradeCandidate): string {
+	const claims = [quality, availability, length].filter(Boolean).join(', ');
+	return `“${sheetTitle}” in ${sheetName}${claims && `: ${claims}`}`;
+}
+
+// Never a size, because the sheets don't tell it.
+export function describeDownloads(files: number): string {
+	if (files === 0) return 'Nothing to download';
+	return files === 1 ? '1 file' : `Up to ${plural(files, 'file')}`;
+}
+
+// Why there is nothing to choose from.
+export function describeNoCandidates({ librarySongs, sheetSongs }: UpgradeCandidates): string {
+	if (librarySongs === 0) return 'Your library has no songs yet.';
+	if (sheetSongs === 0) return 'Open a tab with songs in the catalog first.';
+	return 'Your sheets list no file that may be better than yours.';
 }
 
 // Collects the sentences that apply to some of the upgrades.

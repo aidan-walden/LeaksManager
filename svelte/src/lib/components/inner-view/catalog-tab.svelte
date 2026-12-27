@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import ArrowUpIcon from '@lucide/svelte/icons/circle-arrow-up';
 	import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
@@ -43,6 +43,12 @@
 	const tab = $derived(catalog.tab);
 
 	onMount(() => void catalog.open());
+
+	// The songs to compare depend on the library, which `albums` stands for, and on the sheets.
+	$effect(() => {
+		void [albums, catalog.sources];
+		untrack(() => upgrades.picker.refreshSoon());
+	});
 </script>
 
 {#snippet skeleton()}
