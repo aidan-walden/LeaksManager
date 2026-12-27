@@ -55,11 +55,18 @@ beforeEach(() => {
 afterEach(() => unmount(view));
 
 it('shows what helps to choose, and starts with the chosen songs', async () => {
-	await show(song(1), song(2, { files: 3, certain: false }), song(3, { state: 'done', files: 0 }));
+	const picker = await show(
+		song(1),
+		song(2, { files: 3, certain: false }),
+		song(3, { state: 'done', files: 0 })
+	);
 	expect(text()).toContain('Star · Album');
 	expect(text()).toContain('Yours: MP3, 128 kbps, 3:00.');
 	expect(text()).toContain('“Song 2 (OG)” in Tracker: CD Quality, Full, 3:20');
 	expect(text()).toContain('May be another song');
+	expect(checkbox('Song 3')).toBeNull(); // up to date
+	picker.hideDone = false;
+	flushSync();
 	expect(checkbox('Song 3').disabled).toBe(true);
 	expect(compare().disabled).toBe(true);
 

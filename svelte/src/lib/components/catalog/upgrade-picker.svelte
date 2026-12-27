@@ -162,7 +162,13 @@
 		</div>
 		{#if picker.shown.length === 0}
 			<p class="p-8 text-center text-muted-foreground">
-				{picker.search.trim() ? 'No songs match this search.' : 'All songs are up to date.'}
+				{#if !picker.search.trim()}
+					All songs are up to date.
+				{:else if picker.hidesAll}
+					The songs that match this search are up to date.
+				{:else}
+					No songs match this search.
+				{/if}
 			</p>
 		{:else}
 			<ul class="divide-y">

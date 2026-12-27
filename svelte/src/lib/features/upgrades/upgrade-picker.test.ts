@@ -78,6 +78,8 @@ describe('UpgradePicker', () => {
 		);
 		picker.toggle(3, true);
 		picker.search = ' moon song';
+		expect(picker.shown).toHaveLength(2);
+		picker.hideDone = false;
 		expect(picker.shown).toHaveLength(3);
 		picker.toggleShown(true);
 		expect(chosen()).toEqual([1, 2, 3]);
@@ -150,12 +152,40 @@ describe('UpgradePicker', () => {
 			expect(picker.isOpen).toBe(true);
 		});
 
-		it('closes if nothing is left, and forgets links that were just tried', async () => {
+		it('forgets links that were just tried, also when the list is closed', async () => {
 			picker.toggle(3, false);
+			picker.close();
 			await picker.afterCheck(check({ chosen: 2, finished: true }));
 			expect(picker.selected.size).toBe(0);
-			expect(picker.isOpen).toBe(false);
 		});
+	});
+
+	it('says when a search only finds songs that are hidden', async () => {
+		await open(song(1, { state: 'done' }), song(2));
+		picker.search = 'song 1';
+		expect(picker.hidesAll).toBe(true);
+		picker.search = 'nothing';
+		expect(picker.hidesAll).toBe(false);
+	});
+
+	it('makes way for the upgrades when a check starts, and stays away after it', async () => {
+		ipc.getUpgradeCandidates.mockResolvedValue(songs(song(1), song(2)));
+		ipc.getUpgrades.mockResolvedValue({ upgrades: [], check: check({}) } as unknown as UpgradeList);
+		const upgrades = new UpgradesController({
+			ipcActions: ipc as unknown as IpcActions,
+			onLibraryChange: vi.fn(),
+			isDialogOpen: () => false
+		});
+		await upgrades.load();
+		await upgrades.picker.open();
+		upgrades.picker.toggleShown(true);
+		upgrades.updateCheck(check({ state: 'downloading', chosen: 2, revision: 1 }));
+		expect(upgrades.picker.isOpen).toBe(false);
+		ipc.getUpgradeCandidates.mockResolvedValue(songs(song(1, { state: 'done' }), song(2)));
+		upgrades.updateCheck(check({ chosen: 2, revision: 2, problems: ['The host is down'] }));
+		await vi.runAllTimersAsync();
+		expect(upgrades.picker.isOpen).toBe(false);
+		expect([...upgrades.picker.selected]).toEqual([2]);
 	});
 
 	it('takes the place of a check of all songs that waits', async () => {

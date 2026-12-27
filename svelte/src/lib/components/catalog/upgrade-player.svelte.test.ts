@@ -101,3 +101,49 @@ it('plays a part that only one file has, also before it is loaded', () => {
 	expect(play.mock.contexts.at(-1)).toBe(yours);
 	expect(yours.currentTime).toBe(0);
 });
+
+it('makes a system that says 0 seconds find out the length', async () => {
+	const [, theirs] = players();
+	load(theirs, 0);
+	expect(theirs.currentTime).toBeGreaterThan(0);
+	expect(document.body.textContent).toContain('Loading');
+	Object.defineProperty(theirs, 'duration', { value: 105, configurable: true });
+	await new Promise((resolve) => setTimeout(resolve, 80)); // without any event
+	flushSync();
+	expect(document.body.textContent).toContain('1:45');
+	click('Play');
+	expect(play.mock.contexts.at(-1)).toBe(theirs);
+});
+
+it('tries a file in other ways before it gives up', async () => {
+	const [, theirs] = players();
+	const reload = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+	const fail = async () => {
+		theirs.dispatchEvent(new Event('error'));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		flushSync();
+	};
+	expect(theirs.getAttribute('src')).toBe('/uploads/b.mp3');
+	await fail();
+	expect(reload.mock.contexts).toEqual([theirs]);
+	expect(fetch).not.toHaveBeenCalled();
+	await fail();
+	expect(theirs.getAttribute('src')).toBe('blob:x');
+	expect(document.querySelector('[role=alert]')).toBeNull();
+	await fail();
+	expect(document.querySelector('[role=alert]')?.textContent).toContain("can't play");
+});
+
+it('never loads forever', async () => {
+	vi.useFakeTimers();
+	const silent = mount(UpgradePlayer, {
+		target: document.body,
+		props: { yours: 'uploads/a.mp3', theirs: 'uploads/b.mp3', offset: 0 }
+	});
+	vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+	await vi.advanceTimersByTimeAsync(20_000);
+	flushSync();
+	vi.useRealTimers();
+	expect(document.querySelector('[role=alert]')?.textContent).toContain("can't play");
+	await unmount(silent);
+});

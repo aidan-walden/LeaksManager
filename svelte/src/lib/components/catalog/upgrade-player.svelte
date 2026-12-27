@@ -8,6 +8,8 @@
 
 	type Side = 'yours' | 'theirs';
 
+	const LOAD_LIMIT = 6000;
+
 	let {
 		yours,
 		theirs,
@@ -33,28 +35,75 @@
 	let waiting = $state.raw<{ at: number; play: boolean } | null>(null);
 	const players: Partial<Record<Side, HTMLAudioElement>> = $state({});
 
-	// WebKitGTK can't play from Wails's own URL scheme, so the files are loaded first.
+	// How often a file was tried so far, and when to give up waiting for it.
+	const tries: Record<Side, number> = { yours: 0, theirs: 0 };
+	const timers: Partial<Record<Side, ReturnType<typeof setTimeout>>> = {};
+	const looks: Partial<Record<Side, ReturnType<typeof setTimeout>>> = {};
+	const abort = new AbortController();
+
 	onMount(() => {
-		const abort = new AbortController();
-		for (const [name, path] of [
-			['yours', yours],
-			['theirs', theirs]
-		] as const) {
-			fetch(toAssetUrl(path)!, { signal: abort.signal })
-				.then((response) => {
-					if (!response.ok) throw new Error(response.statusText);
-					return response.blob();
-				})
-				.then((blob) => {
-					if (!abort.signal.aborted) urls = { ...urls, [name]: URL.createObjectURL(blob) };
-				})
-				.catch(() => (problems[name] = !abort.signal.aborted));
-		}
+		tryToLoad('yours');
+		tryToLoad('theirs');
 		return () => {
 			abort.abort();
-			for (const url of Object.values(urls)) URL.revokeObjectURL(url);
+			for (const name of ['yours', 'theirs'] as const) {
+				clearTimeout(timers[name]);
+				clearTimeout(looks[name]);
+				if (urls[name]?.startsWith('blob:')) URL.revokeObjectURL(urls[name]);
+			}
 		};
 	});
+
+	// Plays from the file's own address, and only from a copy in memory if that fails twice:
+	// WebKitGTK often refuses such a copy, but another system may refuse the address.
+	function tryToLoad(name: Side) {
+		if (abort.signal.aborted) return;
+		clearTimeout(timers[name]);
+		const url = toAssetUrl(name === 'yours' ? yours : theirs)!;
+		const attempt = tries[name]++;
+		if (attempt > 2) {
+			problems[name] = true;
+			return;
+		}
+		timers[name] = setTimeout(() => tryToLoad(name), LOAD_LIMIT);
+		if (attempt === 0) urls = { ...urls, [name]: url };
+		else if (attempt === 1) players[name]?.load();
+		else void copyToMemory(name, url);
+	}
+
+	async function copyToMemory(name: Side, url: string) {
+		try {
+			const response = await fetch(url, { signal: abort.signal });
+			if (!response.ok) throw new Error(response.statusText);
+			const blob = await response.blob();
+			if (!abort.signal.aborted && !problems[name]) {
+				urls = { ...urls, [name]: URL.createObjectURL(blob) };
+			}
+		} catch {
+			tryToLoad(name);
+		}
+	}
+
+	function failed(name: Side) {
+		if (durations[name]) problems[name] = true;
+		else tryToLoad(name);
+	}
+
+	// WebKitGTK often says that a file is ready and 0 seconds long. It only finds out the real
+	// length when it has to go to a position, and doesn't always tell, so this keeps looking.
+	function measure(name: Side) {
+		const player = players[name];
+		if (!player || abort.signal.aborted || problems[name]) return;
+		if (Number.isFinite(player.duration) && player.duration > 0) {
+			clearTimeout(timers[name]);
+			clearTimeout(looks[name]);
+			loaded(name, player.duration);
+		} else if (!durations[name] && player.duration === 0) {
+			if (!player.seeking) player.currentTime = player.currentTime > 0.01 ? 0.01 : 0.02;
+			clearTimeout(looks[name]);
+			looks[name] = setTimeout(() => measure(name), 50);
+		}
+	}
 
 	function toggle() {
 		const player = players[side];
@@ -115,12 +164,14 @@
 			bind:this={players[name]}
 			src={urls[name]}
 			preload="auto"
-			onloadedmetadata={({ currentTarget }) => loaded(name, currentTarget.duration)}
+			onloadedmetadata={() => measure(name)}
+			ondurationchange={() => measure(name)}
+			oncanplay={() => measure(name)}
 			ontimeupdate={({ currentTarget }) =>
 				name === side && !waiting && (time = currentTarget.currentTime)}
 			onplay={() => name === side && (playing = true)}
 			onpause={() => name === side && (playing = false)}
-			onerror={() => urls[name] && (problems[name] = true)}
+			onerror={() => urls[name] && failed(name)}
 		></audio>
 	{/each}
 	<Button

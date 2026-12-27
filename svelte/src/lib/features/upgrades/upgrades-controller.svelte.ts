@@ -117,6 +117,8 @@ export class UpgradesController {
 		const isDone = check.state === 'idle' && (check.finished || check.problems.length > 0);
 		if (this.isChecking && isDone && this.#isVisible) this.#wantsToAsk = true;
 		const isOver = this.isChecking && check.state === 'idle';
+		// What the check finds takes the place of the list of songs to choose from.
+		if (!this.isChecking && check.state !== 'idle') this.picker.close();
 		this.check = check;
 		if (isOver) void this.picker.afterCheck(check);
 		if (check.changes > (this.list?.check.changes ?? 0)) {

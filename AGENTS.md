@@ -142,7 +142,7 @@ Finds better files in the sheets for songs of the library (`internal/catalog/upg
 - Each upload of a new version has a row in `icloud_new_versions` until it is linked or a month old, also after the app gave up on it, so that a late one never becomes a song of its own. While its number is unknown, every similar track is left alone (`MayBe`), until a push or the sync to the app (`SettleVersions`) finds out by the audio and the details (`isVersion`). The user's own upload of the same song must not be taken for it. It isn't in `icloud_uploads`, because `linkLostUploads` links what it finds by name.
 - What the user edits on the old track after the upload is carried over to the new one before the song is linked, and again before the deletion (`CarryOver` in `internal/icloud/replace.go`). `OldTags` moves on each time, or an edit would be carried over twice.
 - The new track takes over what only iCloud has: the rating, and the artwork if the song has none here or the user chose another one there. If that can't be read, nothing is uploaded. `artwork_seen` is NULL if nobody knows whether the track ever had the song's artwork, and then iCloud's wins.
-- The player loads files as blobs, because WebKitGTK can't play from Wails's own URL scheme.
+- The player plays from `/uploads/...`, and from a blob only if that fails, because WebKitGTK refuses about every fifth blob. It also often says that a file is 0 seconds long until something seeks in it (`measure`). A browser shows neither, so try changes in the real window.
 
 ## Database & Migrations
 

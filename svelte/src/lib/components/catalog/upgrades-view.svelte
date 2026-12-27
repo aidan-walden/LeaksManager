@@ -30,6 +30,8 @@
 	const list = $derived(upgrades.list?.upgrades ?? []);
 	const replaced = $derived(upgrades.list?.replaced);
 	const check = $derived(upgrades.check);
+	// Two lists with checkboxes below each other would look like one, so only one is there.
+	const isPicking = $derived(hasSheets && upgrades.picker.isOpen && !upgrades.isChecking);
 
 	onMount(() => {
 		upgrades.picker.refreshSoon();
@@ -48,7 +50,7 @@
 		Catalog
 	</Button>
 	<h1 class="text-lg font-semibold">Upgrades</h1>
-	<div class="ml-auto flex items-center gap-2">
+	<div class={['ml-auto flex items-center gap-2', isPicking && 'hidden']}>
 		{#if upgrades.decisions.length > 0}
 			<Button
 				variant="outline"
@@ -113,7 +115,13 @@
 				{/if}
 			</p>
 			{#if hasSheets}
-				{#if !upgrades.picker.isOpen}
+				{#if isPicking}
+					{#if list.length > 0}
+						<Button variant="outline" onclick={upgrades.picker.close}>
+							Back to the upgrades ({list.length.toLocaleString('en')})
+						</Button>
+					{/if}
+				{:else}
 					<Button
 						variant={check?.finished || list.length > 0 ? 'outline' : 'default'}
 						onclick={upgrades.chooseSongs}
@@ -137,12 +145,13 @@
 	{/each}
 </section>
 
-{#if hasSheets && upgrades.picker.isOpen && !upgrades.isChecking}
+{#if isPicking}
 	<UpgradePicker picker={upgrades.picker} {defaultThumbnail} />
-{/if}
-
-{#if list.length > 0}
-	<ul class="divide-y rounded border">
+{:else if list.length > 0}
+	<h2 class="font-medium">
+		{plural(list.length, 'upgrade')} found{upgrades.isChecking ? ' so far' : ''}
+	</h2>
+	<ul class="divide-y rounded border" aria-label="Upgrades found">
 		{#each list.slice(0, shown) as upgrade (upgrade.id)}
 			<UpgradeRow
 				{upgrade}

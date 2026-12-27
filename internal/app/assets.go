@@ -34,8 +34,7 @@ var contentTypes = map[string]string{
 
 // contentSecurityPolicy blocks remote content. SvelteKit inlines its start-up script and
 // Tailwind its styles, hence 'unsafe-inline'. blob: is for previews of artwork the user
-// picked but hasn't saved, and for playing songs, because WebKitGTK's player can't load
-// anything from Wails's own URL scheme.
+// picked but hasn't saved, and for playing a song if a system can't play from its address.
 var contentSecurityPolicy = strings.Join([]string{
 	"default-src 'self'",
 	"script-src 'self' 'unsafe-inline'",

@@ -24,20 +24,22 @@ export class UpgradePicker {
 	list = $state.raw<UpgradeCandidates | null>(null);
 	hasFailed = $state(false);
 	search = $state('');
-	hideDone = $state(false);
+	hideDone = $state(true);
 	// The songs' IDs. A new set each time, because it can have thousands.
 	selected = $state.raw(restoreSelection());
 	#isStarting = $state(false);
 
 	doneCount = $derived(this.list?.songs.filter((song) => !canCompare(song)).length ?? 0);
-	shown = $derived.by(() => {
+	#found = $derived.by(() => {
 		const words = this.search.toLowerCase().split(/\s+/).filter(Boolean);
 		return (this.list?.songs ?? []).filter((song) => {
-			if (this.hideDone && !canCompare(song)) return false;
 			const text = [song.title, song.artist, song.album, song.sheetTitle].join(' ').toLowerCase();
 			return words.every((word) => text.includes(word));
 		});
 	});
+	shown = $derived(this.hideDone ? this.#found.filter(canCompare) : this.#found);
+	// Whether the search only finds songs that are hidden.
+	hidesAll = $derived(this.shown.length === 0 && this.#found.length > 0);
 	selectable = $derived(this.shown.filter(canCompare));
 	selectedShown = $derived(this.selectable.filter(({ songId }) => this.selected.has(songId)));
 	// Also those that the search hides.
@@ -93,7 +95,7 @@ export class UpgradePicker {
 
 	// What the check didn't get to stays selected, to go on with it later.
 	async afterCheck(check: UpgradeCheck) {
-		if (!this.isOpen) return;
+		if (!this.isOpen && check.chosen === 0) return;
 		await this.load();
 		if (check.chosen === 0 || !check.finished) return;
 		// These were just tried.
@@ -101,7 +103,6 @@ export class UpgradePicker {
 			this.chosen.filter(({ state }) => state === 'broken').map(({ songId }) => songId)
 		);
 		this.#select([...this.selected].filter((id) => !broken.has(id)));
-		if (this.chosen.length === 0) this.close();
 	}
 
 	toggle(songId: number, on: boolean) {
