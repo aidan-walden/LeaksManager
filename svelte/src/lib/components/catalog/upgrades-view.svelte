@@ -8,6 +8,7 @@
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Progress } from '$lib/components/ui/progress/index.js';
 	import { formatMegabytes, plural } from '$lib/features/catalog/format';
+	import { containScroll } from '$lib/features/catalog/own-scroll';
 	import { describeCheck } from '$lib/features/upgrades/format';
 	import type { UpgradesController } from '$lib/features/upgrades/upgrades-controller.svelte';
 	import type { Upgrade } from '$lib/ipc';
@@ -176,7 +177,7 @@
 			{/if}
 		</div>
 		{#if replaced.songs.length > 0}
-			<ul class="max-h-72 divide-y overflow-y-auto border-t">
+			<ul {@attach containScroll} class="max-h-72 divide-y overflow-y-auto border-t">
 				{#each replaced.songs as song (song.songId)}
 					<li class="flex items-center gap-3 px-4 py-2">
 						<div class="min-w-0 flex-1">
