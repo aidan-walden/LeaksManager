@@ -37,6 +37,7 @@ type Catalog struct {
 
 	downloads downloads
 	upgrades  upgrades
+	inspected inspections
 }
 
 // New returns a catalog over an open, migrated database. onDownloads receives the

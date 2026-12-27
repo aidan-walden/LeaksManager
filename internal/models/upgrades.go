@@ -119,12 +119,72 @@ const (
 	UpgradeCheckDownload UpgradeCheckState = "downloading" // and comparing
 )
 
+// UpgradeSelection is what the user chose to compare.
+type UpgradeSelection struct {
+	SongIDs []int64 `json:"songIds"`
+	// Files is how many downloads the user saw that this takes at most. The check asks again
+	// before it downloads more.
+	Files int `json:"files"`
+}
+
+// UpgradeCandidateState says what earlier checks found out about a song's files in the sheets.
+type UpgradeCandidateState string
+
+const (
+	UpgradeCandidateNew UpgradeCandidateState = "new"
+	// UpgradeCandidateMore means that a check looked at the song, and that there is a file or a
+	// claim of the sheet that it didn't see.
+	UpgradeCandidateMore UpgradeCandidateState = "more"
+	// UpgradeCandidateFailed means that the host had a problem.
+	UpgradeCandidateFailed UpgradeCandidateState = "failed"
+	// UpgradeCandidateBroken means that the link or its file doesn't work. A check of all songs
+	// leaves it alone for some days.
+	UpgradeCandidateBroken UpgradeCandidateState = "broken"
+	// UpgradeCandidateDone means that comparing the song again can't find anything new.
+	UpgradeCandidateDone UpgradeCandidateState = "done"
+)
+
+// UpgradeCandidate is a song of the library with a file in the sheets that may be better. Only
+// the sheets say so: nothing was downloaded for this.
+type UpgradeCandidate struct {
+	SongID      int64                 `json:"songId"`
+	Title       string                `json:"title"`
+	Artist      string                `json:"artist"`
+	Album       string                `json:"album"` // or ""
+	ArtworkPath *string               `json:"artworkPath"`
+	State       UpgradeCandidateState `json:"state"`
+	Offered     bool                  `json:"offered"` // It is in the list of upgrades.
+	Yours       UpgradeFile           `json:"yours"`
+	// The rest is what the sheet says about the most promising file.
+	SheetTitle   string `json:"sheetTitle"`
+	SheetName    string `json:"sheetName"`
+	Quality      string `json:"quality"`
+	Availability string `json:"availability"`
+	Length       string `json:"length"`
+	// Certain is false if the sheet can mean another song.
+	Certain bool `json:"certain"`
+	// Files is how many downloads the comparison takes at most. It is 0 if only a browser can
+	// get the files, or if there is nothing to compare.
+	Files int `json:"files"`
+}
+
+type UpgradeCandidates struct {
+	Songs []UpgradeCandidate `json:"songs"`
+	// These say why there are none.
+	LibrarySongs int `json:"librarySongs"`
+	SheetSongs   int `json:"sheetSongs"`
+	// FetchedAt is the age of the oldest tab, in seconds since 1970, or null without one.
+	FetchedAt *int64 `json:"fetchedAt"`
+}
+
 type UpgradeCheck struct {
 	State UpgradeCheckState `json:"state"`
 	Done  int               `json:"done"`
 	Total int               `json:"total"` // songs
 	Files int               `json:"files"` // at most, that the check downloads
 	Title string            `json:"title"` // of the current song
+	// Chosen is how many songs the user chose for this check, or 0 if it looks at all.
+	Chosen int `json:"chosen"`
 	// Finished is true after a check that wasn't cancelled and didn't fail.
 	Finished bool     `json:"finished"`
 	Problems []string `json:"problems"`

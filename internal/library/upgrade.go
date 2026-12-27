@@ -392,6 +392,7 @@ type UpgradeSong struct {
 	ID            int64
 	Title         string
 	Artists       []string
+	Album         string // or ""
 	Path          string // stored
 	Seconds       float64
 	ArtworkPath   *string
@@ -439,6 +440,9 @@ func (l *Library) UpgradeSongs(ctx context.Context, songIDs ...int64) ([]Upgrade
 			MaybeInICloud: !state.inICloud && !s.DeletedInAppleMusic && state.sdk && (state.synced || inMusicApp)}
 		for _, a := range s.Artists {
 			all[i].Artists = append(all[i].Artists, a.Name)
+		}
+		if s.Album != nil {
+			all[i].Album = s.Album.Name
 		}
 		all[i].ArtworkPath = positive(s.ArtworkPath)
 		if all[i].ArtworkPath == nil && s.Album != nil {

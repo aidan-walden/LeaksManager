@@ -783,6 +783,98 @@ export interface Upgrade {
 }
 
 /**
+ * UpgradeCandidate is a song of the library with a file in the sheets that may be better. Only
+ * the sheets say so: nothing was downloaded for this.
+ */
+export interface UpgradeCandidate {
+    "songId": number;
+    "title": string;
+    "artist": string;
+
+    /**
+     * or ""
+     */
+    "album": string;
+    "artworkPath": string | null;
+    "state": UpgradeCandidateState;
+
+    /**
+     * It is in the list of upgrades.
+     */
+    "offered": boolean;
+    "yours": UpgradeFile;
+
+    /**
+     * The rest is what the sheet says about the most promising file.
+     */
+    "sheetTitle": string;
+    "sheetName": string;
+    "quality": string;
+    "availability": string;
+    "length": string;
+
+    /**
+     * Certain is false if the sheet can mean another song.
+     */
+    "certain": boolean;
+
+    /**
+     * Files is how many downloads the comparison takes at most. It is 0 if only a browser can
+     * get the files, or if there is nothing to compare.
+     */
+    "files": number;
+}
+
+/**
+ * UpgradeCandidateState says what earlier checks found out about a song's files in the sheets.
+ */
+export enum UpgradeCandidateState {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    UpgradeCandidateNew = "new",
+
+    /**
+     * UpgradeCandidateMore means that a check looked at the song, and that there is a file or a
+     * claim of the sheet that it didn't see.
+     */
+    UpgradeCandidateMore = "more",
+
+    /**
+     * UpgradeCandidateFailed means that the host had a problem.
+     */
+    UpgradeCandidateFailed = "failed",
+
+    /**
+     * UpgradeCandidateBroken means that the link or its file doesn't work. A check of all songs
+     * leaves it alone for some days.
+     */
+    UpgradeCandidateBroken = "broken",
+
+    /**
+     * UpgradeCandidateDone means that comparing the song again can't find anything new.
+     */
+    UpgradeCandidateDone = "done",
+};
+
+export interface UpgradeCandidates {
+    "songs": UpgradeCandidate[] | null;
+
+    /**
+     * These say why there are none.
+     */
+    "librarySongs": number;
+    "sheetSongs": number;
+
+    /**
+     * FetchedAt is the age of the oldest tab, in seconds since 1970, or null without one.
+     */
+    "fetchedAt": number | null;
+}
+
+/**
  * UpgradeCertainty says how sure the app is that a file is better.
  */
 export enum UpgradeCertainty {
@@ -832,6 +924,11 @@ export interface UpgradeCheck {
      * of the current song
      */
     "title": string;
+
+    /**
+     * Chosen is how many songs the user chose for this check, or 0 if it looks at all.
+     */
+    "chosen": number;
 
     /**
      * Finished is true after a check that wasn't cancelled and didn't fail.
@@ -965,6 +1062,19 @@ export interface UpgradeList {
 export interface UpgradeResult {
     "applied": number;
     "failures": UpgradeFailure[] | null;
+}
+
+/**
+ * UpgradeSelection is what the user chose to compare.
+ */
+export interface UpgradeSelection {
+    "songIds": number[] | null;
+
+    /**
+     * Files is how many downloads the user saw that this takes at most. The check asks again
+     * before it downloads more.
+     */
+    "files": number;
 }
 
 export interface UpgradeSide {
