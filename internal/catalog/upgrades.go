@@ -82,6 +82,25 @@ func (s song) claims() library.Claims {
 // CheckUpgrades starts to look for better versions of all songs in the sheets that were
 // opened before. It does nothing if a check is running.
 func (c *Catalog) CheckUpgrades() error {
+	if err := c.startCheck(nil); !errors.Is(err, errChecking) {
+		return err
+	}
+	return nil
+}
+
+var errChecking = errors.New("another check for upgrades is still running")
+
+// CheckChosen is CheckUpgrades for the songs that the user chose. It goes by the stored sheets,
+// which the user chose from, and leaves everything about the other songs as it is.
+func (c *Catalog) CheckChosen(selection models.UpgradeSelection) error {
+	if len(selection.SongIDs) == 0 { // Without IDs, the library returns all songs.
+		return errors.New("choose at least one song to compare")
+	}
+	return c.startCheck(&selection)
+}
+
+// startCheck starts a check of the chosen songs, or of all if that is nil.
+func (c *Catalog) startCheck(chosen *models.UpgradeSelection) error {
 	u := &c.upgrades
 	u.mu.Lock()
 	if u.closed {
@@ -90,7 +109,7 @@ func (c *Catalog) CheckUpgrades() error {
 	}
 	if u.cancel != nil {
 		u.mu.Unlock()
-		return nil
+		return errChecking
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	u.cancel = cancel
@@ -98,9 +117,12 @@ func (c *Catalog) CheckUpgrades() error {
 	u.mu.Unlock()
 	u.update(func(s *models.UpgradeCheck) {
 		*s = models.UpgradeCheck{State: models.UpgradeCheckSearch, Problems: []string{}, Changes: s.Changes, Revision: s.Revision}
+		if chosen != nil {
+			s.Chosen = len(chosen.SongIDs)
+		}
 	})
 	u.wg.Go(func() {
-		err := c.checkUpgrades(ctx)
+		err := c.checkUpgrades(ctx, chosen)
 		canceled := ctx.Err() != nil
 		cancel()
 		u.mu.Lock()
@@ -169,11 +191,16 @@ func (p songPlan) downloads() int {
 	return min(n, maxFilesPerSong)
 }
 
-func (c *Catalog) checkUpgrades(ctx context.Context) error {
-	if err := c.refreshForUpgrades(ctx); err != nil {
-		return err
+func (c *Catalog) checkUpgrades(ctx context.Context, chosen *models.UpgradeSelection) error {
+	agreed := askAbove
+	if chosen == nil {
+		if err := c.refreshForUpgrades(ctx); err != nil {
+			return err
+		}
+	} else {
+		agreed = max(agreed, chosen.Files)
 	}
-	plans, err := c.planUpgrades(ctx)
+	plans, err := c.planUpgrades(ctx, chosen)
 	if err != nil {
 		return err
 	}
@@ -181,7 +208,7 @@ func (c *Catalog) checkUpgrades(ctx context.Context) error {
 	for _, plan := range plans {
 		files += plan.downloads()
 	}
-	if files > askAbove {
+	if files > agreed {
 		c.upgrades.update(func(s *models.UpgradeCheck) {
 			s.State, s.Done, s.Total, s.Files, s.Title = models.UpgradeCheckWaiting, 0, len(plans), files, ""
 		})
@@ -202,7 +229,9 @@ func (c *Catalog) checkUpgrades(ctx context.Context) error {
 		}
 	}
 	c.upgrades.update(func(s *models.UpgradeCheck) { s.Done = len(plans) })
-	c.CleanUpgrades(ctx) // of songs that the user deleted meanwhile
+	if chosen == nil {
+		c.CleanUpgrades(ctx) // of songs that the user deleted meanwhile
+	}
 	return hosts.problem()
 }
 
@@ -304,20 +333,47 @@ func (c *Catalog) entries(ctx context.Context) (entryIndex, error) {
 	return indexEntries(all), nil
 }
 
+// planSong finds a song's files that are worth a download. all has the ones too that an
+// earlier check settled. Both are empty if the sheets have nothing for the song.
+func (c *Catalog) planSong(index entryIndex, s library.UpgradeSong, known map[upgradeKey]knownResult) (plan songPlan, all []candidate, err error) {
+	plan.song = s
+	matches := index.find(s)
+	if len(matches) == 0 {
+		return plan, nil, nil
+	}
+	if plan.yours, err = c.inspect(s.Path); err != nil {
+		return plan, nil, err
+	}
+	all = candidates(s, plan.yours.info, matches)
+	for _, candidate := range all {
+		result := known[upgradeKey{s.ID, candidate.url}]
+		if !result.holds(s, candidate) {
+			candidate.failedAt = result.failedAt
+			plan.candidates = append(plan.candidates, candidate)
+		}
+	}
+	slices.SortStableFunc(plan.candidates, longestUntried)
+	return plan, all, nil
+}
+
 // planUpgrades finds the files worth a download, without downloading anything.
-func (c *Catalog) planUpgrades(ctx context.Context) ([]songPlan, error) {
+func (c *Catalog) planUpgrades(ctx context.Context, chosen *models.UpgradeSelection) ([]songPlan, error) {
+	var songIDs []int64 // all
+	if chosen != nil {
+		songIDs = chosen.SongIDs
+	}
 	index, err := c.entries(ctx)
 	if err != nil {
 		return nil, err
 	}
-	songs, err := c.lib.UpgradeSongs(ctx)
+	songs, err := c.lib.UpgradeSongs(ctx, songIDs...)
 	if err != nil {
 		return nil, err
 	}
 	if err := c.reviewOffers(ctx, index, songs); err != nil {
 		return nil, err
 	}
-	known, err := c.knownUpgrades(ctx)
+	known, err := c.knownUpgrades(ctx, chosen != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -329,23 +385,11 @@ func (c *Catalog) planUpgrades(ctx context.Context) ([]songPlan, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		matches := index.find(s)
-		if len(matches) == 0 {
-			continue
-		}
-		plan := songPlan{song: s}
-		if plan.yours, err = c.inspect(s.Path); err != nil {
+		plan, _, err := c.planSong(index, s, known)
+		if err != nil {
 			slog.WarnContext(ctx, "read a song for the upgrades", "song", s.ID, "err", err)
 			continue
 		}
-		plan.candidates = slices.DeleteFunc(candidates(s, plan.yours.info, matches), func(candidate candidate) bool {
-			result, ok := known[upgradeKey{s.ID, candidate.url}]
-			return ok && result.holds(s, candidate)
-		})
-		for i := range plan.candidates {
-			plan.candidates[i].failedAt = known[upgradeKey{s.ID, plan.candidates[i].url}].failedAt
-		}
-		slices.SortStableFunc(plan.candidates, longestUntried)
 		switch {
 		case len(plan.candidates) == 0:
 		case plan.candidates[0].failedAt > 0: // They must not keep the check from the other songs.
@@ -367,9 +411,47 @@ func (c *Catalog) inspect(storedPath string) (file audioFile, err error) {
 	if file.path, err = storage.UploadsFilePath(c.staticPath, storedPath); err != nil {
 		return file, err
 	}
-	properties, err := metadata.ReadProperties(file.path)
+	stat, err := os.Stat(file.path)
+	if err != nil {
+		return file, err
+	}
+	properties, ok := c.inspected.get(file.path, stat)
+	if !ok {
+		if properties, err = metadata.ReadProperties(file.path); err == nil {
+			c.inspected.put(file.path, stat, properties)
+		}
+	}
 	file.info, file.secs = infoOf(properties), properties.Seconds
 	return file, err
+}
+
+// inspections remembers what inspect read, because the list of songs to choose from needs
+// that for a large part of the library, again after every change.
+type inspections struct {
+	mu     sync.Mutex
+	byPath map[string]inspection
+}
+
+type inspection struct {
+	size       int64
+	modified   time.Time
+	properties metadata.Properties
+}
+
+func (i *inspections) get(path string, stat os.FileInfo) (metadata.Properties, bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	known, ok := i.byPath[path]
+	return known.properties, ok && known.size == stat.Size() && known.modified.Equal(stat.ModTime())
+}
+
+func (i *inspections) put(path string, stat os.FileInfo, properties metadata.Properties) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.byPath == nil {
+		i.byPath = map[string]inspection{}
+	}
+	i.byPath[path] = inspection{stat.Size(), stat.ModTime(), properties}
 }
 
 func (f *audioFile) load(ctx context.Context) error {
@@ -669,10 +751,10 @@ func fingerprint(songPath string, c candidate) string {
 
 // knownResult is what an earlier check found out about a file.
 type knownResult struct {
+	state       string // of the row, or "" without one
 	fingerprint string
 	failedAt    int64 // when it couldn't be checked, in milliseconds, or 0
 	left        bool  // It isn't worth another try yet.
-	skipped     bool  // It wasn't looked at.
 	hasOffer    bool  // The song has one, so that it needs no other.
 }
 
@@ -681,17 +763,19 @@ func (k knownResult) holds(s library.UpgradeSong, candidate candidate) bool {
 	switch {
 	case k.left:
 		return true
-	case k.failedAt > 0, k.skipped && !k.hasOffer:
+	case k.failedAt > 0, k.state == "skipped" && !k.hasOffer:
 		return false
 	}
 	return k.fingerprint == fingerprint(s.Path, candidate)
 }
 
-func (c *Catalog) knownUpgrades(ctx context.Context) (map[upgradeKey]knownResult, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT song_id, url, fingerprint, iif(state IN ('failed', 'dead'), checked_at, 0), state = 'dead' AND checked_at > ?, state = 'skipped',
+// knownUpgrades returns the stored results. If the user chooses the songs, a dead link is worth
+// another try at once: it may work again, and nobody else decides to ask for it.
+func (c *Catalog) knownUpgrades(ctx context.Context, choosing bool) (map[upgradeKey]knownResult, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT song_id, url, state, fingerprint, iif(state IN ('failed', 'dead'), checked_at, 0), state = 'dead' AND checked_at > ? AND NOT ?,
 		EXISTS (SELECT 1 FROM song_upgrades o JOIN songs s ON s.id = o.song_id WHERE o.song_id = u.song_id AND o.state = 'offer' AND o.dismissed = 0
 			AND o.data ->> '$.yours.path' = s.filepath)
-		FROM song_upgrades u`, time.Now().Add(-retryAfter).UnixMilli())
+		FROM song_upgrades u`, time.Now().Add(-retryAfter).UnixMilli(), choosing)
 	if err != nil {
 		return nil, err
 	}
@@ -700,7 +784,7 @@ func (c *Catalog) knownUpgrades(ctx context.Context) (map[upgradeKey]knownResult
 	for rows.Next() {
 		var key upgradeKey
 		var result knownResult
-		if err := rows.Scan(&key.songID, &key.url, &result.fingerprint, &result.failedAt, &result.left, &result.skipped, &result.hasOffer); err != nil {
+		if err := rows.Scan(&key.songID, &key.url, &result.state, &result.fingerprint, &result.failedAt, &result.left, &result.hasOffer); err != nil {
 			return nil, err
 		}
 		known[key] = result

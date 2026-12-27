@@ -93,7 +93,18 @@ func (s *Service) GetUpgrades(ctx context.Context) (models.UpgradeList, error) {
 	return s.catalog.Upgrades(ctx)
 }
 
+// GetUpgradeCandidates lists the songs that may have a better file in the sheets, going by the
+// stored copies of the sheets. It downloads nothing.
+func (s *Service) GetUpgradeCandidates(ctx context.Context) (models.UpgradeCandidates, error) {
+	return s.catalog.UpgradeCandidates(ctx)
+}
+
 func (s *Service) StartUpgradeCheck() error { return s.catalog.CheckUpgrades() }
+
+// StartUpgradeCheckOf compares only the songs that the user chose.
+func (s *Service) StartUpgradeCheckOf(selection models.UpgradeSelection) error {
+	return s.catalog.CheckChosen(selection)
+}
 
 // ContinueUpgradeCheck agrees to the downloads that a check waits for.
 func (s *Service) ContinueUpgradeCheck() { s.catalog.ContinueUpgradeCheck() }

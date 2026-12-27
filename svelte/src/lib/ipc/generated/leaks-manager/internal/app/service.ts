@@ -163,6 +163,14 @@ export function GetSongsReadable(limit: number, offset: number): $CancellablePro
 }
 
 /**
+ * GetUpgradeCandidates lists the songs that may have a better file in the sheets, going by the
+ * stored copies of the sheets. It downloads nothing.
+ */
+export function GetUpgradeCandidates(): $CancellablePromise<models$0.UpgradeCandidates> {
+    return $Call.ByID(2720084098);
+}
+
+/**
  * GetUpgrades lists the better versions that the last checks found, and says what the
  * current one does.
  */
@@ -231,6 +239,13 @@ export function StartCatalogDownloads(input: models$0.CatalogDownloadInput): $Ca
 
 export function StartUpgradeCheck(): $CancellablePromise<void> {
     return $Call.ByID(1934046672);
+}
+
+/**
+ * StartUpgradeCheckOf compares only the songs that the user chose.
+ */
+export function StartUpgradeCheckOf(selection: models$0.UpgradeSelection): $CancellablePromise<void> {
+    return $Call.ByID(453021361, selection);
 }
 
 export function SubmitAppleCode(loginID: string, code: string): $CancellablePromise<void> {

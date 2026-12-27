@@ -4,11 +4,13 @@
 	import ConfirmDialog from '$lib/components/catalog/confirm-dialog.svelte';
 	import UpgradeChoiceDialog from '$lib/components/catalog/upgrade-choice-dialog.svelte';
 	import UpgradeConfirmDialog from '$lib/components/catalog/upgrade-confirm-dialog.svelte';
+	import UpgradePicker from '$lib/components/catalog/upgrade-picker.svelte';
 	import UpgradeRow from '$lib/components/catalog/upgrade-row.svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Progress } from '$lib/components/ui/progress/index.js';
 	import { formatMegabytes, plural } from '$lib/features/catalog/format';
-	import { describeCheck } from '$lib/features/upgrades/format';
+	import { containScroll } from '$lib/features/catalog/own-scroll';
+	import { describeCheck, describeResult } from '$lib/features/upgrades/format';
 	import type { UpgradesController } from '$lib/features/upgrades/upgrades-controller.svelte';
 	import type { Upgrade } from '$lib/ipc';
 
@@ -29,7 +31,10 @@
 	const replaced = $derived(upgrades.list?.replaced);
 	const check = $derived(upgrades.check);
 
-	onMount(() => upgrades.enter());
+	onMount(() => {
+		upgrades.picker.refreshSoon();
+		return upgrades.enter();
+	});
 
 	function choose(songs: Upgrade[]) {
 		listeningTo = null;
@@ -82,6 +87,9 @@
 				{/if}
 			</div>
 			{#if check.state === 'waiting'}
+				{#if check.chosen === 0}
+					<Button variant="outline" size="sm" onclick={upgrades.chooseSongs}>Choose songs</Button>
+				{/if}
 				<Button size="sm" onclick={upgrades.continue}>Download and compare</Button>
 			{:else if check.total > 0}
 				<Progress
@@ -97,22 +105,25 @@
 			<p class="flex-1 text-muted-foreground">
 				{#if !hasSheets}
 					To look for upgrades, add a sheet to the catalog first.
-				{:else if check?.finished}
-					The check is done. {list.length === 0
-						? 'No song has a better version in your sheets.'
-						: ''}
+				{:else if check && (check.finished || check.chosen > 0)}
+					{describeResult(check, list.length)}
 				{:else}
 					Looks in your sheets for better versions of your songs: a higher quality, a missing start
 					or end, or no tag. An upgrade only changes a song's audio.
 				{/if}
 			</p>
 			{#if hasSheets}
-				<Button
-					variant={check?.finished || list.length > 0 ? 'outline' : 'default'}
-					onclick={upgrades.start}
-				>
-					{check?.finished || list.length > 0 ? 'Check again' : 'Check for upgrades'}
-				</Button>
+				{#if !upgrades.picker.isOpen}
+					<Button
+						variant={check?.finished || list.length > 0 ? 'outline' : 'default'}
+						onclick={upgrades.chooseSongs}
+					>
+						Choose songs{upgrades.picker.selected.size > 0
+							? ` (${upgrades.picker.selected.size.toLocaleString('en')})`
+							: ''}
+					</Button>
+				{/if}
+				<Button variant="outline" onclick={upgrades.start}>Compare all</Button>
 			{/if}
 		</div>
 	{/if}
@@ -125,6 +136,10 @@
 		<p class="text-xs text-destructive" role="alert">{problem}</p>
 	{/each}
 </section>
+
+{#if hasSheets && upgrades.picker.isOpen && !upgrades.isChecking}
+	<UpgradePicker picker={upgrades.picker} {defaultThumbnail} />
+{/if}
 
 {#if list.length > 0}
 	<ul class="divide-y rounded border">
@@ -176,7 +191,7 @@
 			{/if}
 		</div>
 		{#if replaced.songs.length > 0}
-			<ul class="max-h-72 divide-y overflow-y-auto border-t">
+			<ul {@attach containScroll} class="max-h-72 divide-y overflow-y-auto border-t">
 				{#each replaced.songs as song (song.songId)}
 					<li class="flex items-center gap-3 px-4 py-2">
 						<div class="min-w-0 flex-1">

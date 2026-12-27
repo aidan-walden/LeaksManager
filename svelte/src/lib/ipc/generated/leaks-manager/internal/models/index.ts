@@ -7,6 +7,7 @@ export {
     CatalogProblemKind,
     ICloudSyncState,
     SyncStatus,
+    UpgradeCandidateState,
     UpgradeCertainty,
     UpgradeCheckState,
     UpgradeICloud
@@ -61,6 +62,8 @@ export type {
     UpdateSettingsInput,
     UpdateSongInput,
     Upgrade,
+    UpgradeCandidate,
+    UpgradeCandidates,
     UpgradeCheck,
     UpgradeChoice,
     UpgradeDecision,
@@ -69,6 +72,7 @@ export type {
     UpgradeFile,
     UpgradeList,
     UpgradeResult,
+    UpgradeSelection,
     UpgradeSide,
     UploadAndExtractResult
 } from "./models.js";

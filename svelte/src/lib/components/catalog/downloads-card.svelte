@@ -8,6 +8,7 @@
 		type CatalogController
 	} from '$lib/features/catalog/catalog-controller.svelte';
 	import { formatMegabytes, progressOf } from '$lib/features/catalog/format';
+	import { containScroll } from '$lib/features/catalog/own-scroll';
 	import type { CatalogDownload } from '$lib/ipc';
 
 	let { catalog }: { catalog: CatalogController } = $props();
@@ -85,7 +86,7 @@
 		{/if}
 	</div>
 	{#if expanded}
-		<ul class="max-h-56 divide-y overflow-y-auto border-t">
+		<ul {@attach containScroll} class="max-h-56 divide-y overflow-y-auto border-t">
 			{#each sorted.slice(0, visibleRows) as download (download.id)}
 				<li class="flex items-center gap-3 px-4 py-2 text-sm">
 					<div class="min-w-0 flex-1">

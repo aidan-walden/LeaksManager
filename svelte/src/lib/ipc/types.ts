@@ -36,6 +36,8 @@ export type Settings = Result<Models.Settings>;
 export type SongImportDraft = Result<Models.SongImportDraft>;
 export type SongReadable = Result<Models.SongReadable>;
 export type Upgrade = Result<Models.Upgrade>;
+export type UpgradeCandidate = Result<Models.UpgradeCandidate>;
+export type UpgradeCandidates = Result<Models.UpgradeCandidates>;
 export type UpgradeCheck = Result<Models.UpgradeCheck>;
 export type UpgradeList = Result<Models.UpgradeList>;
 
