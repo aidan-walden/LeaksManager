@@ -115,6 +115,9 @@ The checkbox in Settings → Apple Music brings the user's uploads from iCloud d
 
 Finds better files in the sheets for songs of the library (`internal/catalog/upgrade*.go`), and swaps only the audio.
 
+- **Nothing is downloaded before the user chose songs, or all of them.** `UpgradeCandidates` lists the songs from the stored sheets and changes nothing. `CheckChosen` also goes by the stored sheets, because a refresh would make the offers of other songs out of date, and it leaves the rows and files of all other songs alone. So don't add anything to a check that isn't about its own songs, unless it is for all songs (`chosen == nil`).
+- A chosen song that is up to date isn't compared again. Only a dead link is tried at once, and not after some days as in a check of all songs. The check asks again if it would download more than the user saw (`UpgradeSelection.Files`).
+- The selection is in the renderer's `localStorage`, for a check that was interrupted. What was compared drops out, because Go says that it is up to date.
 - **Another version is another song.** `identify` splits a title into song and version. An uncertain match may be offered, but never as "Better" (`confirmed`).
 - **"Better" is applied without anyone listening, so it has to be right.** In doubt an offer is "Not certain", with the plain reason. Only a wrong song or a file that is clearly worse is rejected.
 - **Only what was heard counts.** A bitrate can be fake, so `JudgeQuality` compares the treble, the bass and the stereo sides (`audio.Detail`). A high cutoff proves nothing, and more treble alone is never "Better". `OtherMix` finds other drums, louder vocals and the like, and `OtherSides` what is only on the left or right. Compare the worst seconds, not the usual one, because a change can be short. The limits come from many real encodes: after a change, compare a lot of real songs again, not only the generated clips.
@@ -153,6 +156,7 @@ To add a migration, create matching `00000N_name.up.sql` and `00000N_name.down.s
 
 ## Frontend
 
+- A list that scrolls inside of the page needs `containScroll`, and one next to the page's own list `ownScroll` (`features/catalog/own-scroll.ts`). `overscroll-behavior` alone does nothing for a list that fits, and in Chromium it breaks Page Down there.
 - Svelte 5 (runes), SvelteKit with `adapter-static`, SSR disabled under `svelte/src/routes/`.
 - Routing is tab-based under `routes/[tab]/`; entity views live in `lib/components/inner-view/`.
 - Components read loaded entities from `page.data` (`$app/state`), typed as `InitialData` in `app.d.ts`; `lib/stores/sync.svelte.ts` tracks Apple Music sync state.
