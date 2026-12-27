@@ -32,6 +32,9 @@ func (l *Library) ReadWith(reader Reader) { l.reader = reader }
 // ErrFormat means that Apple doesn't take a file, which it didn't get then.
 var ErrFormat = errors.New("Apple Music doesn't accept this file's format")
 
+// ErrReused means that Apple took an upload for a track that it has already. That is unchanged.
+var ErrReused = errors.New("Apple Music takes the new version for the song that it has already, so it wasn't uploaded and the old version stays there")
+
 var errNoReader = errors.New("Apple Music can't be asked about single songs right now")
 
 func (l *Library) item(id string) *cloudlibrary.TrackItem {
@@ -111,6 +114,8 @@ type NewVersion struct {
 	Full  metadata.Tags
 	Path  string
 	Cover []byte
+	// TempTitle is sent instead of the title: see models.ICloudNewVersion.
+	TempTitle string
 }
 
 // Tags returns the values that a new version will have, and its duration in milliseconds.
@@ -147,6 +152,9 @@ func (l *Library) UploadNewVersion(ctx context.Context, v NewVersion) (models.IC
 	if !uploadable(audio) {
 		return models.ICloudTrack{}, &UploadFailure{Err: ErrFormat}
 	}
+	if v.TempTitle != "" {
+		tags.Title = v.TempTitle
+	}
 	req := cloudlibrary.UploadRequest{Audio: audio, Artwork: v.Cover, Metadata: cloudlibrary.UploadMetadata{
 		Title: tags.Title, Artist: tags.Artist, Album: tags.Album, AlbumArtist: tags.AlbumArtist, Genre: tags.Genre,
 		Composer: tags.Composer, Year: tags.Year, TrackNumber: tags.TrackNumber, Comment: old.Comment, TrackCount: int(old.TrackCount),
@@ -158,7 +166,7 @@ func (l *Library) UploadNewVersion(ctx context.Context, v NewVersion) (models.IC
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
 	l.listed = time.Time{}
-	result, err := l.cloud.Upload(l.keepListed(ctx), req)
+	result, err := l.cloud.Upload(l.keepListed(ctx, true), req)
 	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok && partial.AudioUploaded {
 		return models.ICloudTrack{CloudID: partial.CloudID, DurationMS: ms, Tags: tags}, nil
 	}
@@ -224,19 +232,28 @@ func (l *Library) Delete(ctx context.Context, oldID, newID string, oldMS int, la
 	return l.Refresh(ctx)
 }
 
-// CarryOver makes the edits in the new track that the user made in the old one after the upload.
-// uploadedWith is what the old track said when the new one was made from it. It goes by the
-// last list, and returns the new track as it is now.
-func (l *Library) CarryOver(ctx context.Context, oldID, newID string, uploadedWith models.ICloudTags) (models.ICloudTrack, error) {
-	old, replacement := l.item(oldID), l.item(newID)
+// CarryOver makes the edits in the new track that the user made in the old one after the upload, and
+// gives it its real title. v.OldTags is what the old track said when the new one was made from it. It
+// goes by the last list, and returns the new track as it is now.
+func (l *Library) CarryOver(ctx context.Context, v models.ICloudNewVersion) (models.ICloudTrack, error) {
+	old, replacement := l.item(v.OldID), l.item(v.TrackID)
 	if replacement == nil {
 		return models.ICloudTrack{}, ErrNotListed
 	}
-	if old == nil {
-		return toTrack(*replacement), nil
+	there := toTrack(*replacement).Tags
+	isTemp := v.TempTitle != "" && there.Title == v.TempTitle
+	if isTemp {
+		there.Title = v.Tags.Title
 	}
-	request := trackEdit(replacement.CloudID, lateEdits(uploadedWith, toTrack(*old).Tags, toTrack(*replacement).Tags))
-	if replacement.Rating == 0 {
+	var edit models.ICloudEdit
+	if old != nil {
+		edit = lateEdits(v.OldTags, toTrack(*old).Tags, there)
+	}
+	if isTemp && edit.Title == nil {
+		edit.Title = &there.Title
+	}
+	request := trackEdit(replacement.CloudID, edit)
+	if old != nil && replacement.Rating == 0 {
 		request.Rating = known(old.Rating) // An upload can't have one.
 	}
 	if request == (cloudlibrary.TrackEdit{CloudID: replacement.CloudID}) {

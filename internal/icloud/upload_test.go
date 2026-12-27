@@ -122,13 +122,15 @@ func TestWhetherAnUploadCertainlyFailed(t *testing.T) {
 // reusingStore answers an announcement with the number 7, and then fails.
 type reusingStore struct {
 	uploadStore
-	deleted int
+	deleted, edited int
 }
 
 func (s *reusingStore) Request(ctx context.Context, session *account.StoreSession, method, url string, headers map[string]string, body []byte) (int, http.Header, []byte, error) {
 	if strings.HasSuffix(url, "/edit") {
 		if strings.HasPrefix(string(body), "mebr") {
 			s.deleted++
+		} else {
+			s.edited++
 		}
 		return 200, http.Header{}, dmap("mebp", dmap("mstt", 200, "musr", 2, "mlcl", dmap("mlit", dmap("miid", 7, "mstt", 200)))), nil
 	}
@@ -154,9 +156,10 @@ func (s *reusingStore) RequestWithOptions(ctx context.Context, session *account.
 // before, that would delete the user's song.
 func TestAFailedUploadDeletesNoEarlierTrack(t *testing.T) {
 	for name, test := range map[string]struct {
-		listed  uint32
-		deleted int
-	}{"there before": {7, 0}, "left over": {8, 1}} {
+		listed          uint32
+		readOnly        bool
+		deleted, edited int
+	}{"there before": {7, false, 0, 1}, "left over": {8, false, 1, 1}, "must not change": {7, true, 0, 0}, "a new one": {8, true, 1, 1}} {
 		t.Run(name, func(t *testing.T) {
 			store := &reusingStore{uploadStore: uploadStore{fail: "nothing"}}
 			cloud, err := newWatchedCloud(store, &account.StoreSession{Storefront: "143441-1,31", Cookies: &account.CookieJar{}},
@@ -165,10 +168,10 @@ func TestAFailedUploadDeletesNoEarlierTrack(t *testing.T) {
 				t.Fatal(err)
 			}
 			l := &Library{tracks: []cloudlibrary.TrackItem{{CloudID: test.listed}}}
-			_, err = cloud.Upload(l.keepListed(t.Context()), cloudlibrary.UploadRequest{Audio: []byte("audio"), Metadata: cloudlibrary.UploadMetadata{Title: "Song"}})
+			_, err = cloud.Upload(l.keepListed(t.Context(), test.readOnly), cloudlibrary.UploadRequest{Audio: []byte("audio"), Metadata: cloudlibrary.UploadMetadata{Title: "Song"}})
 			failure, ok := errors.AsType[*UploadFailure](uploadError(err))
-			if !ok || failure.CloudID != 0 || store.deleted != test.deleted {
-				t.Errorf("%v (%+v), deleted %d", err, failure, store.deleted)
+			if !ok || failure.CloudID != 0 || store.deleted != test.deleted || store.edited != test.edited || errors.Is(failure, ErrReused) != (test.edited == 0) {
+				t.Errorf("%v (%+v), deleted %d, edited %d", err, failure, store.deleted, store.edited)
 			}
 		})
 	}

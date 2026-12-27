@@ -138,10 +138,13 @@ type SongAudio struct {
 
 // ICloudNewVersion is an upload that is to take the place of a track.
 type ICloudNewVersion struct {
-	ID         int64 `json:"-"`
-	OldID      string
-	StartedAt  int64
-	Tags       ICloudTags // that were sent
+	ID        int64 `json:"-"`
+	OldID     string
+	StartedAt int64
+	Tags      ICloudTags // that the track gets
+	// TempTitle is the title that was sent instead, or "". Apple would take the upload for the old
+	// track otherwise. The app renames the new track before it links that.
+	TempTitle  string
 	OldTags    ICloudTags // what the old track said, as far as the new one has that
 	DurationMS int
 	File       string // stored path
@@ -157,6 +160,15 @@ type ICloudNewVersion struct {
 	TrackID string
 }
 
+// Sent returns what the upload said.
+func (v ICloudNewVersion) Sent() ICloudTags {
+	tags := v.Tags
+	if v.TempTitle != "" {
+		tags.Title = v.TempTitle
+	}
+	return tags
+}
+
 // MayBe reports whether a track can be this upload. If nobody knows its number, any similar
 // track that wasn't there before can be: the user can have edited it already.
 func (v ICloudNewVersion) MayBe(track ICloudTrack) bool {
@@ -167,7 +179,7 @@ func (v ICloudNewVersion) MayBe(track ICloudTrack) bool {
 		return track.CloudID == v.CloudID
 	}
 	return max(track.DurationMS, v.DurationMS)-min(track.DurationMS, v.DurationMS) < 2000 &&
-		(track.Tags.Title == v.Tags.Title || track.Tags.Artist != "" && track.Tags.Artist == v.Tags.Artist)
+		(track.Tags.Title == v.Tags.Title || track.Tags.Title == v.Sent().Title || track.Tags.Artist != "" && track.Tags.Artist == v.Tags.Artist)
 }
 
 // ICloudSyncState says what the sync from the iCloud Music Library is doing.

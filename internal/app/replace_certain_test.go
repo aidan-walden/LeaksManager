@@ -372,38 +372,48 @@ func TestAnotherComputerGetsANewSong(t *testing.T) {
 	check(t, "its track", *b.song("Song").ICloudID, "i.a2")
 }
 
-// Apple can take an upload for the track that it should replace. Then the song keeps that, and nothing
-// is uploaded again or deleted, whatever audio Apple has.
-func TestAppleKeepsTheTrackOfAnUpgradedSong(t *testing.T) {
-	for name, there := range map[string]string{"the new file": "", "converted": convertedSong, "other audio": strangeSong} {
-		t.Run(name, func(t *testing.T) {
-			a := newUpgradedApp(t)
-			a.fake.reuse = true
-			a.fake.uploadErr = func(id uint32) error {
-				if there != "" {
-					a.fake.audio[id] = testFile(t, there)
-				}
-				return nil
-			}
-			check(t, "failures", a.push().FailureCount, 0)
-			check(t, "the song's track", *a.current().ICloudID, a.old.UniversalID)
-			check(t, "to push", len(a.unsynced()), 0)
-			a.rename("Song", "Renamed")
-			check(t, "failures", a.push().FailureCount, 0)
-			check(t, "title there", a.fake.track(a.old.UniversalID).Title, "Renamed")
-			a.pull()
-			check(t, "songs", len(a.songs()), 1)
-			check(t, "uploads", len(a.fake.uploads), 1)
-			check(t, "deleted", len(a.fake.removals), 0)
-		})
-	}
-	t.Run("another upgrade during the upload", func(t *testing.T) {
+// Apple takes an upload for the track that it should replace if both say the same. So the new version
+// has another title until it is linked.
+func TestAppleDoesNotTakeAnUpgradeForTheOldTrack(t *testing.T) {
+	t.Run("another title", func(t *testing.T) {
 		a := newUpgradedApp(t)
-		a.fake.reuse = true
-		a.fake.onWrite = func() { a.upgrade(otherSong) }
+		a.fake.reuse = func(there cloudlibrary.TrackItem, m cloudlibrary.UploadMetadata) bool { return there.Title == m.Title }
 		check(t, "failures", a.push().FailureCount, 0)
-		check(t, "uploads", len(a.fake.uploads), 2)
+		check(t, "deleted", strings.Join(a.fake.removals, " "), a.old.UniversalID)
+		check(t, "title there", a.fake.track(*a.current().ICloudID).Title, "Song")
+		a.pull()
+		check(t, "title here", a.current().Name, "Song")
+		check(t, "songs", len(a.songs()), 1)
 		check(t, "to push", len(a.unsynced()), 0)
+	})
+	t.Run("Apple does it anyway", func(t *testing.T) {
+		a := newUpgradedApp(t)
+		a.fake.reuse = func(cloudlibrary.TrackItem, cloudlibrary.UploadMetadata) bool { return true }
+		contains(t, "message", failure(t, a.push()), "the old version stays there")
+		a.rename("Song", "Renamed")
+		check(t, "failures", a.push().FailureCount, 0)
+		check(t, "title there", a.fake.track(a.old.UniversalID).Title, "Renamed")
+		check(t, "uploads", len(a.fake.uploads), 1)
 		check(t, "deleted", len(a.fake.removals), 0)
 	})
+}
+
+// A development build counted an upgrade as done although Apple still had the old audio.
+func TestUpgradesThatAppleIgnoredAreRepeated(t *testing.T) {
+	script, err := os.ReadFile("../db/migrations/000011_listen_again.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newUpgradedApp(t)
+	a.exec(`DELETE FROM icloud_replacements`)
+	a.exec(`UPDATE replaced_files SET in_icloud = 1`)
+	a.push()
+	check(t, "uploads before", len(a.fake.uploads), 0)
+	for range 2 { // The second time, Apple has the right audio.
+		a.exec(string(script))
+		check(t, "failures", a.push().FailureCount, 0)
+		check(t, "uploads", len(a.fake.uploads), 1)
+		check(t, "deleted", strings.Join(a.fake.removals, " "), a.old.UniversalID)
+		check(t, "to push", len(a.unsynced()), 0)
+	}
 }

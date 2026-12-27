@@ -107,7 +107,7 @@ func TestRefreshOlder(t *testing.T) {
 	}{
 		"nothing": {func(*Library) error { return nil }, 0},
 		"an edit": {func(l *Library) error {
-			_, err := l.CarryOver(t.Context(), "i.a", "i.b", models.ICloudTags{Title: "Before"})
+			_, err := l.CarryOver(t.Context(), models.ICloudNewVersion{OldID: "i.a", TrackID: "i.b", OldTags: models.ICloudTags{Title: "Before"}})
 			return err
 		}, 0},
 		"a song": {func(l *Library) error { _, _, err := l.Push(t.Context(), newSong("clip.mp3")); return err }, 1},

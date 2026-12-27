@@ -78,7 +78,7 @@ type Replacer interface {
 	UploadNewVersion(ctx context.Context, v icloud.NewVersion) (models.ICloudTrack, error)
 	Download(ctx context.Context, id string, dst io.Writer) error
 	TrackArtwork(ctx context.Context, id string) ([]byte, error)
-	CarryOver(ctx context.Context, oldID, newID string, uploadedWith models.ICloudTags) (models.ICloudTrack, error)
+	CarryOver(ctx context.Context, v models.ICloudNewVersion) (models.ICloudTrack, error)
 	Delete(ctx context.Context, oldID, newID string, oldMS int, last func() error) error
 }
 
@@ -235,7 +235,7 @@ func (s *Syncer) settleVersion(ctx context.Context, cloud Listing, v models.IClo
 func (s *Syncer) dropUnsure(ctx context.Context, v *models.ICloudNewVersion, unsure []models.ICloudTrack) error {
 	for _, track := range unsure {
 		v.Before = append(v.Before, track.CloudID)
-		if track.Tags == v.Tags { // It never got its audio.
+		if track.Tags == v.Sent() { // It never got its audio.
 			if err := s.Library.IgnoreICloudTrack(ctx, track.ID); err != nil {
 				return err
 			}
@@ -296,7 +296,7 @@ func (s *Syncer) isVersion(ctx context.Context, cloud Listing, v models.ICloudNe
 	if !same && slices.ContainsFunc(all, func(o models.ICloudNewVersion) bool { return hash == o.Hash }) {
 		return false, err // Another upgrade of the song can sound the same.
 	}
-	return track.Tags == v.Tags && sound || same && halfEqual(track.Tags, v.Tags), err
+	return (track.Tags == v.Sent() || track.Tags == v.Tags) && sound || same && halfEqual(track.Tags, v.Tags), err
 }
 
 func halfEqual(tags, sent models.ICloudTags) bool {
@@ -477,9 +477,6 @@ func (s *Syncer) replaceTrack(ctx context.Context, cloud CloudLibrary, songID in
 		if err != nil {
 			return err
 		}
-		if track.ID == r.OldID {
-			return s.finishReused(ctx, cloud, songID, r)
-		}
 		r.Version.TrackID = track.ID
 		if track, err = s.carryOver(ctx, cloud, r); err != nil {
 			return err
@@ -489,39 +486,6 @@ func (s *Syncer) replaceTrack(ctx context.Context, cloud CloudLibrary, songID in
 		}
 	}
 	return s.deleteOld(ctx, cloud, songID, r)
-}
-
-// finishReused is for an upload that Apple took for the track that it was meant to replace: it kept
-// that track's ID, so there is no second one to link or to delete. Whether the track got the new audio
-// is up to Apple. It is only logged, because another upload would end the same way.
-func (s *Syncer) finishReused(ctx context.Context, cloud CloudLibrary, songID int64, r models.ICloudReplacement) error {
-	current, _, err := s.Library.SongAudio(ctx, songID)
-	if err != nil {
-		return err
-	}
-	hash, sound, err := s.holds(ctx, cloud, *r.Version, r.OldID)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	has := "other audio than the new file"
-	switch {
-	case hash == r.Version.Hash:
-		has = "exactly the new file"
-	case sound:
-		has = "the new version, converted"
-	case err != nil:
-		has = "unknown"
-	default:
-		if _, err := s.listenToOld(ctx, cloud, songID, r.OldID); err == nil {
-			has = "still the old version"
-		}
-	}
-	slog.InfoContext(ctx, "Apple Music kept the track of an upgraded song instead of adding a new one", "song", songID, "it has", has, "err", err)
-	if current.File != r.Version.File { // The song was upgraded again since, or that was undone.
-		_, err := s.back(ctx, r, models.ReplacementWanted)
-		return err
-	}
-	return s.Library.FinishICloudReplacement(ctx, r)
 }
 
 // back returns a replacement to an earlier state. Its upload counts as given up.
@@ -634,6 +598,8 @@ func (s *Syncer) uploadNewVersion(ctx context.Context, cloud CloudLibrary, songI
 		}
 		v.Audio = "" // Then only its sound can be compared, or the whole file.
 	}
+	v.TempTitle = "Leaks Manager " + v.Hash[:8] + ": " + v.Tags.Title
+	version.TempTitle = v.TempTitle
 	for _, track := range cloud.Tracks() {
 		if v.MayBe(track) {
 			v.Before = append(v.Before, track.CloudID)
@@ -647,7 +613,7 @@ func (s *Syncer) uploadNewVersion(ctx context.Context, cloud CloudLibrary, songI
 	saveCtx := context.WithoutCancel(ctx) // Apple has it, or not, whether or not the user just quit.
 	if failure, ok := errors.AsType[*icloud.UploadFailure](err); ok {
 		state := models.ReplacementWanted
-		if errors.Is(err, icloud.ErrFormat) {
+		if errors.Is(err, icloud.ErrFormat) || errors.Is(err, icloud.ErrReused) {
 			state = models.ReplacementKept
 		}
 		v.CloudID = failure.CloudID // If something is left behind, it is ignored once it is listed.
@@ -740,10 +706,7 @@ func (s *Syncer) confirmOnce(ctx context.Context, cloud CloudLibrary, r models.I
 	if found == nil || found.ID == "" {
 		return track, errNotReady
 	}
-	if found.ID == r.OldID { // See finishReused.
-		return *found, nil
-	}
-	if !icloud.SameLength(found.DurationMS, r.Version.DurationMS) {
+	if found.ID == r.OldID || !icloud.SameLength(found.DurationMS, r.Version.DurationMS) {
 		return *found, errDiffers
 	}
 	if _, sound, err := s.holds(ctx, cloud, *r.Version, found.ID); err != nil || !sound {
@@ -786,7 +749,7 @@ func infoOf(path string) audio.Info {
 // carryOver brings the new track up to date with the old one, and remembers up to where. An edit
 // that was carried over once can be undone in the new track.
 func (s *Syncer) carryOver(ctx context.Context, cloud CloudLibrary, r models.ICloudReplacement) (models.ICloudTrack, error) {
-	track, err := cloud.CarryOver(ctx, r.OldID, r.Version.TrackID, r.Version.OldTags)
+	track, err := cloud.CarryOver(ctx, *r.Version)
 	if err != nil {
 		return track, err
 	}

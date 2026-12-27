@@ -195,7 +195,8 @@ func (a *Account) openCloud() (*amcore.Manager, watchedCloud, error) {
 		return nil, watchedCloud{}, friendly(err)
 	}
 	cloud, err := openWatchedCloud(client,
-		cloudlibrary.WithLibraryName(machineName), cloudlibrary.WithMachineName(machineName))
+		cloudlibrary.WithLibraryName(machineName), cloudlibrary.WithMachineName(machineName),
+		cloudlibrary.WithMaxCourierRounds(courierRounds))
 	if err != nil {
 		return nil, watchedCloud{}, friendly(err)
 	}

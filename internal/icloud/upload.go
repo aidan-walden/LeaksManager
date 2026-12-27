@@ -15,6 +15,10 @@ import (
 // An upload announces the song, and from then on Apple may have it, whatever else goes wrong. The
 // SDK's errors don't say whether it got that far, so this file watches its requests.
 
+// courierRounds is how often an upload asks Apple what to do next. The SDK's 30 can be over before Apple
+// is done with a song.
+const courierRounds = 150
+
 // UploadFailure says what is left of an upload that certainly failed.
 type UploadFailure struct {
 	// CloudID is of a track without audio that is still there, or 0.
@@ -29,6 +33,9 @@ func (e *UploadFailure) Unwrap() error { return e.Err }
 // has a *PartialUploadError once the audio is on its way, and then cleans up.
 func uploadError(err error) error {
 	if failure, ok := errors.AsType[*UploadFailure](err); ok {
+		if errors.Is(err, ErrReused) {
+			return failure
+		}
 		return &UploadFailure{Err: friendly(failure.Err)}
 	}
 	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok {
@@ -70,7 +77,7 @@ func (c watchedCloud) Upload(ctx context.Context, req cloudlibrary.UploadRequest
 	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok && progress.kept {
 		return nil, &UploadFailure{Err: partial.Err} // The track isn't left over from the upload.
 	}
-	if err != nil && !progress.announced {
+	if err != nil && (!progress.announced || errors.Is(err, ErrReused)) {
 		return nil, &UploadFailure{Err: err}
 	}
 	return result, err
@@ -86,35 +93,50 @@ type uploadProgress struct {
 
 type listedKey struct{}
 
+type listedTracks struct {
+	ids      map[uint32]bool
+	readOnly bool
+}
+
 var errKept = errors.New("the track was there before the upload, so it wasn't deleted")
 
 // keepListed is for an upload. Apple can take the song for a track that it has already, and answers with
-// the number of that. If the upload then fails, the SDK would delete the track to clean up.
-func (l *Library) keepListed(ctx context.Context) context.Context {
-	listed := make(map[uint32]bool, len(l.tracks))
+// the number of that. If the upload then fails, the SDK would delete the track to clean up. With
+// readOnly, such an upload fails with ErrReused before anything changes.
+func (l *Library) keepListed(ctx context.Context, readOnly bool) context.Context {
+	listed := listedTracks{make(map[uint32]bool, len(l.tracks)), readOnly}
 	for _, track := range l.tracks {
-		listed[track.CloudID] = true
+		listed.ids[track.CloudID] = true
 	}
 	return context.WithValue(ctx, listedKey{}, listed)
 }
 
-// deletesListed reports whether a request deletes a track that was there before the upload. One that
-// can't be read counts as that, because a leftover is better than a lost song.
-func deletesListed(ctx context.Context, body []byte) bool {
-	listed, ok := ctx.Value(listedKey{}).(map[uint32]bool)
-	if !ok || !bytes.HasPrefix(body, []byte("mebr")) {
-		return false
+// refuse returns an error for a request that must not change a track that was there before the upload.
+// One that can't be read counts as that, because a leftover is better than a lost song.
+func (t listedTracks) refuse(body []byte) error {
+	deletes, edits := bytes.HasPrefix(body, []byte("mebr")), bytes.HasPrefix(body, []byte("mebs"))
+	if !deletes && !(edits && t.readOnly) {
+		return nil
 	}
-	_, ids, _ := bytes.Cut(body, []byte("miid\x00\x00\x00\x04"))
-	return len(ids) < 4 || listed[binary.BigEndian.Uint32(ids)]
+	_, id, _ := bytes.Cut(body, []byte("miid\x00\x00\x00\x04"))
+	switch {
+	case len(id) >= 4 && !t.ids[binary.BigEndian.Uint32(id)]:
+		return nil
+	case edits:
+		return ErrReused
+	}
+	return errKept
 }
 
 type watchedStore struct{ cloudlibrary.StoreRequester }
 
 func (s watchedStore) Request(ctx context.Context, session *account.StoreSession, method, url string, headers map[string]string, body []byte) (int, http.Header, []byte, error) {
-	if progress, ok := ctx.Value(progressKey{}).(*uploadProgress); ok && deletesListed(ctx, body) {
-		progress.kept = true
-		return 0, nil, nil, errKept
+	progress, isUpload := ctx.Value(progressKey{}).(*uploadProgress)
+	if listed, ok := ctx.Value(listedKey{}).(listedTracks); ok && isUpload {
+		if err := listed.refuse(body); err != nil {
+			progress.kept = true
+			return 0, nil, nil, err
+		}
 	}
 	return s.StoreRequester.Request(ctx, session, method, url, headers, body)
 }

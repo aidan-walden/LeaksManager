@@ -45,10 +45,10 @@ type fakeApple struct {
 
 	audio     map[uint32][]byte // what was uploaded, by CloudID
 	artwork   map[uint32][]byte
-	removals  []string              // IDs that the app deleted
-	uploadErr func(id uint32) error // after the track is there
-	reuse     bool                  // Apple takes an upload for the track with the same title
-	noAudio   bool                  // Apple isn't done with the uploads
+	removals  []string                                                       // IDs that the app deleted
+	uploadErr func(id uint32) error                                          // after the track is there
+	reuse     func(cloudlibrary.TrackItem, cloudlibrary.UploadMetadata) bool // Apple takes an upload for a track
+	noAudio   bool                                                           // Apple isn't done with the uploads
 
 	artworkErr error
 	lag        func() int     // how many looks an upload takes to show up in the lists
@@ -161,15 +161,8 @@ func (a *fakeApple) Upload(_ context.Context, req cloudlibrary.UploadRequest) (*
 	defer a.mu.Unlock()
 	m := req.Metadata
 	a.uploads = append(a.uploads, m)
-	if i := slices.IndexFunc(a.tracks, func(t cloudlibrary.TrackItem) bool { return t.Title == m.Title }); a.reuse && i >= 0 {
-		id := a.tracks[i].CloudID
-		a.audio[id] = req.Audio
-		if a.uploadErr != nil {
-			if err := a.uploadErr(id); err != nil {
-				return nil, err
-			}
-		}
-		return &cloudlibrary.UploadResult{CloudID: id, UniversalID: a.tracks[i].UniversalID}, nil
+	if a.reuse != nil && slices.ContainsFunc(a.tracks, func(t cloudlibrary.TrackItem) bool { return a.reuse(t, m) }) {
+		return nil, &icloud.UploadFailure{Err: icloud.ErrReused} // as the real client does
 	}
 	id := a.insert(cloudlibrary.TrackItem{Title: m.Title, Artist: m.Artist, Album: m.Album, AlbumArtist: m.AlbumArtist,
 		Genre: m.Genre, Composer: m.Composer, Year: uint16(m.Year), TrackNumber: uint16(m.TrackNumber), TrackCount: uint16(m.TrackCount),

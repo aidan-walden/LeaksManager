@@ -148,7 +148,7 @@ func (l *Library) Push(ctx context.Context, song Song) (track models.ICloudTrack
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
 	l.listed = time.Time{}
-	result, err := l.cloud.Upload(l.keepListed(ctx), req)
+	result, err := l.cloud.Upload(l.keepListed(ctx, false), req)
 	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok && partial.AudioUploaded {
 		// The song is there and only reading it back failed. Failing here would upload it
 		// again on the next sync.
