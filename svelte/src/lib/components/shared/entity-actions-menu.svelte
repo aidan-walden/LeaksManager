@@ -6,11 +6,13 @@
 
 	let {
 		label = 'Actions',
+		name,
 		onEdit,
 		onDelete,
 		children
 	}: {
 		label?: string;
+		name?: string; // what the menu belongs to, for screen readers
 		onEdit: () => void;
 		onDelete: () => void;
 		children?: Snippet;
@@ -21,7 +23,7 @@
 	<DropdownMenu.Trigger>
 		{#snippet child({ props })}
 			<Button {...props} variant="ghost" size="icon" class="relative size-8 p-0">
-				<span class="sr-only">Open menu</span>
+				<span class="sr-only">{name ? `Open menu for ${name}` : 'Open menu'}</span>
 				<EllipsisIcon />
 			</Button>
 		{/snippet}

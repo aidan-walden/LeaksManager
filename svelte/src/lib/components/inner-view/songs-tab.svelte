@@ -1,10 +1,9 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import DataTable from '$lib/components/ui/data-table/data-table.svelte';
+	import SongList from '$lib/components/library/song-list.svelte';
 	import FileDropZone from '$lib/components/ui/file-drop-zone/file-drop-zone.svelte';
 	import { getAppServicesContext } from '$lib/contexts/app-services';
-	import { createSongColumns } from '../columns';
-	import { clampSongsPage } from './songs-table';
+	import { clampPage } from '$lib/features/library/library-view';
 	import type { SongReadable } from '$lib/ipc';
 
 	let {
@@ -24,12 +23,11 @@
 	let laterPageSongs = $state<SongReadable[]>([]);
 	let latestRequestId = 0;
 	const { ipcActions } = getAppServicesContext();
-	const columns = createSongColumns(ipcActions);
 	const visibleSongs = $derived(currentPage === 0 ? firstPageSongs : laterPageSongs);
 
 	async function showPage(page: number) {
 		const requestId = ++latestRequestId;
-		const nextPage = clampSongsPage(page, songsCount, songsPerPage);
+		const nextPage = clampPage(page, songsCount, songsPerPage);
 		const rows =
 			nextPage === 0
 				? []
@@ -52,19 +50,18 @@
 	});
 </script>
 
-{#snippet table()}
-	<DataTable
-		data={visibleSongs}
-		{columns}
-		getRowId={(song) => String(song.id)}
-		pageSize={songsPerPage}
-		pagination={{
-			pageIndex: currentPage,
-			pageSize: songsPerPage,
-			totalCount: songsCount
-		}}
-		onPaginationChange={showPage}
+<!-- Files can be dropped anywhere in the view, also below a short list. -->
+<FileDropZone
+	{onUpload}
+	class="flex h-auto flex-1 flex-col items-stretch justify-start rounded-none border-0 p-0 opacity-100"
+	clickable={false}
+>
+	<SongList
+		songs={visibleSongs}
+		total={songsCount}
+		pageIndex={currentPage}
+		{songsPerPage}
+		onShowPage={showPage}
+		emptyText="No songs yet. Drop audio files here to add them."
 	/>
-{/snippet}
-
-<FileDropZone {onUpload} children={table} class="contents" clickable={false} />
+</FileDropZone>

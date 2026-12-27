@@ -37,7 +37,7 @@
 	}
 </script>
 
-<EntityActionsMenu onEdit={onClickEdit} onDelete={() => onDelete(song.id)}>
+<EntityActionsMenu name={song.name} onEdit={onClickEdit} onDelete={() => onDelete(song.id)}>
 	<DropdownMenu.Item onclick={onClickShowInFileExplorer}>Show in File Explorer</DropdownMenu.Item>
 	{#if song.deletedInAppleMusic}
 		<DropdownMenu.Item onclick={onClickUploadAgain}>Upload to Apple Music Again</DropdownMenu.Item>
