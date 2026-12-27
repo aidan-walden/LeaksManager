@@ -158,7 +158,7 @@ func (l *Library) UploadNewVersion(ctx context.Context, v NewVersion) (models.IC
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
 	l.listed = time.Time{}
-	result, err := l.cloud.Upload(ctx, req)
+	result, err := l.cloud.Upload(l.keepListed(ctx), req)
 	if partial, ok := errors.AsType[*cloudlibrary.PartialUploadError](err); ok && partial.AudioUploaded {
 		return models.ICloudTrack{CloudID: partial.CloudID, DurationMS: ms, Tags: tags}, nil
 	}

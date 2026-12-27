@@ -47,6 +47,7 @@ type fakeApple struct {
 	artwork   map[uint32][]byte
 	removals  []string              // IDs that the app deleted
 	uploadErr func(id uint32) error // after the track is there
+	reuse     bool                  // Apple takes an upload for the track with the same title
 	noAudio   bool                  // Apple isn't done with the uploads
 
 	artworkErr error
@@ -160,6 +161,16 @@ func (a *fakeApple) Upload(_ context.Context, req cloudlibrary.UploadRequest) (*
 	defer a.mu.Unlock()
 	m := req.Metadata
 	a.uploads = append(a.uploads, m)
+	if i := slices.IndexFunc(a.tracks, func(t cloudlibrary.TrackItem) bool { return t.Title == m.Title }); a.reuse && i >= 0 {
+		id := a.tracks[i].CloudID
+		a.audio[id] = req.Audio
+		if a.uploadErr != nil {
+			if err := a.uploadErr(id); err != nil {
+				return nil, err
+			}
+		}
+		return &cloudlibrary.UploadResult{CloudID: id, UniversalID: a.tracks[i].UniversalID}, nil
+	}
 	id := a.insert(cloudlibrary.TrackItem{Title: m.Title, Artist: m.Artist, Album: m.Album, AlbumArtist: m.AlbumArtist,
 		Genre: m.Genre, Composer: m.Composer, Year: uint16(m.Year), TrackNumber: uint16(m.TrackNumber), TrackCount: uint16(m.TrackCount),
 		DiscNumber: uint16(m.DiscNumber), DiscCount: uint16(m.DiscCount), Compilation: m.Compilation, Comment: m.Comment, DurationMS: uint32(m.DurationMS)})

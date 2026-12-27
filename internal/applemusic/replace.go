@@ -477,6 +477,9 @@ func (s *Syncer) replaceTrack(ctx context.Context, cloud CloudLibrary, songID in
 		if err != nil {
 			return err
 		}
+		if track.ID == r.OldID {
+			return s.finishReused(ctx, cloud, songID, r)
+		}
 		r.Version.TrackID = track.ID
 		if track, err = s.carryOver(ctx, cloud, r); err != nil {
 			return err
@@ -486,6 +489,39 @@ func (s *Syncer) replaceTrack(ctx context.Context, cloud CloudLibrary, songID in
 		}
 	}
 	return s.deleteOld(ctx, cloud, songID, r)
+}
+
+// finishReused is for an upload that Apple took for the track that it was meant to replace: it kept
+// that track's ID, so there is no second one to link or to delete. Whether the track got the new audio
+// is up to Apple. It is only logged, because another upload would end the same way.
+func (s *Syncer) finishReused(ctx context.Context, cloud CloudLibrary, songID int64, r models.ICloudReplacement) error {
+	current, _, err := s.Library.SongAudio(ctx, songID)
+	if err != nil {
+		return err
+	}
+	hash, sound, err := s.holds(ctx, cloud, *r.Version, r.OldID)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	has := "other audio than the new file"
+	switch {
+	case hash == r.Version.Hash:
+		has = "exactly the new file"
+	case sound:
+		has = "the new version, converted"
+	case err != nil:
+		has = "unknown"
+	default:
+		if _, err := s.listenToOld(ctx, cloud, songID, r.OldID); err == nil {
+			has = "still the old version"
+		}
+	}
+	slog.InfoContext(ctx, "Apple Music kept the track of an upgraded song instead of adding a new one", "song", songID, "it has", has, "err", err)
+	if current.File != r.Version.File { // The song was upgraded again since, or that was undone.
+		_, err := s.back(ctx, r, models.ReplacementWanted)
+		return err
+	}
+	return s.Library.FinishICloudReplacement(ctx, r)
 }
 
 // back returns a replacement to an earlier state. Its upload counts as given up.
@@ -704,7 +740,10 @@ func (s *Syncer) confirmOnce(ctx context.Context, cloud CloudLibrary, r models.I
 	if found == nil || found.ID == "" {
 		return track, errNotReady
 	}
-	if found.ID == r.OldID || !icloud.SameLength(found.DurationMS, r.Version.DurationMS) {
+	if found.ID == r.OldID { // See finishReused.
+		return *found, nil
+	}
+	if !icloud.SameLength(found.DurationMS, r.Version.DurationMS) {
 		return *found, errDiffers
 	}
 	if _, sound, err := s.holds(ctx, cloud, *r.Version, found.ID); err != nil || !sound {

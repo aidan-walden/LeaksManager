@@ -118,3 +118,58 @@ func TestWhetherAnUploadCertainlyFailed(t *testing.T) {
 		})
 	}
 }
+
+// reusingStore answers an announcement with the number 7, and then fails.
+type reusingStore struct {
+	uploadStore
+	deleted int
+}
+
+func (s *reusingStore) Request(ctx context.Context, session *account.StoreSession, method, url string, headers map[string]string, body []byte) (int, http.Header, []byte, error) {
+	if strings.HasSuffix(url, "/edit") {
+		if strings.HasPrefix(string(body), "mebr") {
+			s.deleted++
+		}
+		return 200, http.Header{}, dmap("mebp", dmap("mstt", 200, "musr", 2, "mlcl", dmap("mlit", dmap("miid", 7, "mstt", 200)))), nil
+	}
+	return s.uploadStore.Request(ctx, session, method, url, headers, body)
+}
+
+func (s *reusingStore) RequestWithOptions(ctx context.Context, session *account.StoreSession, method, url string, headers map[string]string, body []byte, o account.RequestOptions) (int, http.Header, []byte, error) {
+	reply := ""
+	switch {
+	case strings.HasSuffix(url, "checkCloudUpdateStatus"):
+		reply = `<key>session-id</key><string>1</string><key>download-requests-url</key><string>https://p1.itunes.apple.com/courier</string><key>additional-fields-url</key><string>https://p1.itunes.apple.com/fields</string>`
+	case strings.HasSuffix(url, "/fields"):
+		reply = `<key>tracks</key><array><dict><key>cloud-id</key><integer>7</integer></dict></array>`
+	case strings.HasSuffix(url, "/courier"):
+		return 0, nil, nil, errors.New("reset")
+	default:
+		return s.uploadStore.RequestWithOptions(ctx, session, method, url, headers, body, o)
+	}
+	return 200, http.Header{}, []byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>status</key><integer>0</integer>` + reply + `</dict></plist>`), nil
+}
+
+// The SDK cleans up after a failed upload. But if Apple took the song for a track that was there
+// before, that would delete the user's song.
+func TestAFailedUploadDeletesNoEarlierTrack(t *testing.T) {
+	for name, test := range map[string]struct {
+		listed  uint32
+		deleted int
+	}{"there before": {7, 0}, "left over": {8, 1}} {
+		t.Run(name, func(t *testing.T) {
+			store := &reusingStore{uploadStore: uploadStore{fail: "nothing"}}
+			cloud, err := newWatchedCloud(store, &account.StoreSession{Storefront: "143441-1,31", Cookies: &account.CookieJar{}},
+				cloudlibrary.WithSleepFunc(func(context.Context, time.Duration) error { return nil }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := &Library{tracks: []cloudlibrary.TrackItem{{CloudID: test.listed}}}
+			_, err = cloud.Upload(l.keepListed(t.Context()), cloudlibrary.UploadRequest{Audio: []byte("audio"), Metadata: cloudlibrary.UploadMetadata{Title: "Song"}})
+			failure, ok := errors.AsType[*UploadFailure](uploadError(err))
+			if !ok || failure.CloudID != 0 || store.deleted != test.deleted {
+				t.Errorf("%v (%+v), deleted %d", err, failure, store.deleted)
+			}
+		})
+	}
+}

@@ -371,3 +371,39 @@ func TestAnotherComputerGetsANewSong(t *testing.T) {
 	check(t, "the same song", b.song("Song").ID == before, false)
 	check(t, "its track", *b.song("Song").ICloudID, "i.a2")
 }
+
+// Apple can take an upload for the track that it should replace. Then the song keeps that, and nothing
+// is uploaded again or deleted, whatever audio Apple has.
+func TestAppleKeepsTheTrackOfAnUpgradedSong(t *testing.T) {
+	for name, there := range map[string]string{"the new file": "", "converted": convertedSong, "other audio": strangeSong} {
+		t.Run(name, func(t *testing.T) {
+			a := newUpgradedApp(t)
+			a.fake.reuse = true
+			a.fake.uploadErr = func(id uint32) error {
+				if there != "" {
+					a.fake.audio[id] = testFile(t, there)
+				}
+				return nil
+			}
+			check(t, "failures", a.push().FailureCount, 0)
+			check(t, "the song's track", *a.current().ICloudID, a.old.UniversalID)
+			check(t, "to push", len(a.unsynced()), 0)
+			a.rename("Song", "Renamed")
+			check(t, "failures", a.push().FailureCount, 0)
+			check(t, "title there", a.fake.track(a.old.UniversalID).Title, "Renamed")
+			a.pull()
+			check(t, "songs", len(a.songs()), 1)
+			check(t, "uploads", len(a.fake.uploads), 1)
+			check(t, "deleted", len(a.fake.removals), 0)
+		})
+	}
+	t.Run("another upgrade during the upload", func(t *testing.T) {
+		a := newUpgradedApp(t)
+		a.fake.reuse = true
+		a.fake.onWrite = func() { a.upgrade(otherSong) }
+		check(t, "failures", a.push().FailureCount, 0)
+		check(t, "uploads", len(a.fake.uploads), 2)
+		check(t, "to push", len(a.unsynced()), 0)
+		check(t, "deleted", len(a.fake.removals), 0)
+	})
+}
