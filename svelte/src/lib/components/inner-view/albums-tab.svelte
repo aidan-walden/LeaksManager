@@ -1,84 +1,150 @@
 <script lang="ts">
-	import FileDropZone from '$lib/components/ui/file-drop-zone/file-drop-zone.svelte';
-	import { Button } from '$lib/components/ui/button/index.js';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import CreateAlbumCard from '$lib/components/features/create-album-card.svelte';
-	import { AspectRatio } from '$lib/components/ui/aspect-ratio/index.js';
-	import EntityActionsMenu from '$lib/components/shared/entity-actions-menu.svelte';
-	import { invalidateAll } from '$app/navigation';
-	import { getAppServicesContext } from '$lib/contexts/app-services';
-	import type { AlbumSummary } from '$lib/ipc';
-	import { toAssetUrl } from '$lib/utils';
-	import { notifyTagWriteFailures } from '$lib/utils/tag-write-failures';
-
-	let creatingAlbum = $state(false);
-	let currentAlbum = $state<AlbumSummary | null>(null);
-	const { ipcActions } = getAppServicesContext();
-
-	async function onDelete(id: number) {
-		notifyTagWriteFailures(await ipcActions.deleteAlbum(id));
-		await invalidateAll();
-	}
-
-	function openCreateModal() {
-		currentAlbum = null;
-		creatingAlbum = true;
-	}
-
-	function onClickEdit(album: AlbumSummary) {
-		currentAlbum = album;
-		creatingAlbum = true;
-	}
+	import AlbumGrid from '$lib/components/library/album-grid.svelte';
+	import AlbumView from '$lib/components/library/album-view.svelte';
+	import Breadcrumbs, { type Crumb } from '$lib/components/library/breadcrumbs.svelte';
+	import LoadedSongList from '$lib/components/library/loaded-song-list.svelte';
+	import EmptyText from '$lib/components/shared/empty-text.svelte';
+	import { Button } from '$lib/components/ui/button/index.js';
+	import { plural } from '$lib/features/catalog/format';
+	import type { LibrarySongs } from '$lib/features/library/library-songs.svelte';
+	import {
+		albumsHref,
+		albumsOf,
+		readAlbumsView,
+		songsWithoutAlbum,
+		tracksOf
+	} from '$lib/features/library/library-view';
+	import type { InitialData } from '$lib/ipc';
 
 	let {
-		albums,
+		data,
+		librarySongs,
 		defaultThumbnail,
+		goBackTo,
 		onUpload
 	}: {
-		albums: AlbumSummary[];
+		data: Pick<InitialData, 'albums' | 'artists' | 'producers' | 'songs' | 'songsCount'>;
+		librarySongs: LibrarySongs;
 		defaultThumbnail: string;
+		// Goes back in the history if the page is there, and says whether it did.
+		goBackTo: (href: string) => boolean;
 		onUpload: (files: File[], albumId: number) => Promise<void>;
 	} = $props();
+
+	let creatingAlbum = $state(false);
+
+	const view = $derived(readAlbumsView(page.url.searchParams));
+	const songs = $derived(librarySongs.all);
+	const album = $derived(data.albums.find((album) => album.id === view.albumId));
+
+	// The artist or producer, who can disappear while the view is open.
+	const person = $derived.by(() => {
+		if (!view.filter) return undefined;
+		const { type, id } = view.filter;
+		return (type === 'artist' ? data.artists : data.producers).find((person) => person.id === id);
+	});
+	const filter = $derived(person ? view.filter : null);
+	const everyone = $derived<Crumb>(
+		view.filter?.type === 'producer'
+			? { label: 'Producers', href: '/producers/' }
+			: { label: 'Artists', href: '/artists/' }
+	);
+	const albumParents = $derived<Crumb[]>(
+		person
+			? [everyone, { label: person.name, href: albumsHref(filter) }]
+			: [{ label: 'Albums', href: albumsHref(null) }]
+	);
+
+	const albums = $derived(filter && songs ? albumsOf(data.albums, songs, filter) : []);
+	const looseSongs = $derived(filter && songs ? songsWithoutAlbum(songs, filter) : []);
+
+	const load = () => void librarySongs.load(data.songs, data.songsCount);
+	$effect(() => {
+		if (view.albumId || view.filter) load();
+	});
+
+	function openParent() {
+		const { href } = albumParents[albumParents.length - 1];
+		if (!goBackTo(href)) void goto(href);
+	}
 </script>
 
-<div class="items-left flex flex-row gap-4">
-	<Button onclick={openCreateModal}>+</Button>
-</div>
+{#snippet gone(what: string, { label, href }: Crumb)}
+	<EmptyText>
+		<p>This {what} is no longer in your library.</p>
+		<Button variant="outline" size="sm" {href}>Back to {label}</Button>
+	</EmptyText>
+{/snippet}
 
-{#if creatingAlbum}
-	<CreateAlbumCard bind:open={creatingAlbum} album={currentAlbum} />
-{/if}
-
-<div class="mt-4 flex flex-row flex-wrap gap-4">
-	{#each albums as album (album.id)}
-		<div class="mb-4 flex w-[256px] flex-col gap-2 rounded border p-4">
-			<FileDropZone
+{#if view.albumId}
+	{#if album}
+		{#key album.id}
+			<AlbumView
+				{album}
+				tracks={songs && tracksOf(songs, album.id)}
+				failed={librarySongs.failed}
+				parents={albumParents}
+				{defaultThumbnail}
+				{goBackTo}
+				onRetry={load}
 				onUpload={(files) => onUpload(files, album.id)}
-				class="contents"
-				clickable={false}
-				accept="audio/*"
-			>
-				<AspectRatio ratio={1 / 1} class="bg-muted">
-					<img
-						src={toAssetUrl(album.artworkPath) || defaultThumbnail}
-						alt={album.name}
-						class="rounded-md object-cover"
-					/>
-				</AspectRatio>
-				<div class="flex flex-row justify-between">
-					<div class="mt-2 flex flex-col gap-2">
-						<p class="block text-sm font-medium">{album.name}</p>
-						{#if album.artists && album.artists.length > 0}
-							<p class="block text-xs text-muted-foreground">
-								{album.artists.map((artist) => artist.name).join(', ')}
-							</p>
-						{/if}
-					</div>
-					<EntityActionsMenu
-						onEdit={() => onClickEdit(album)}
-						onDelete={() => onDelete(album.id)}
-					/>
-				</div>
-			</FileDropZone>
+				onDeleted={openParent}
+			/>
+		{/key}
+	{:else}
+		{@render gone('album', albumParents[albumParents.length - 1])}
+	{/if}
+{:else if view.filter}
+	{#if person}
+		<Breadcrumbs parents={[everyone]} current={person.name} {goBackTo} />
+		<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+			<div class="min-w-0 flex-1">
+				<h1 class="text-lg font-semibold break-words">
+					{view.filter.type === 'artist' ? 'Albums with' : 'Albums produced by'}
+					{person.name}
+				</h1>
+				{#if songs}
+					<p class="text-sm text-muted-foreground">
+						{plural(albums.length, 'album')}{#if looseSongs.length > 0}, {plural(
+								looseSongs.length,
+								'song'
+							)} without an album{/if}
+					</p>
+				{/if}
+			</div>
+			<Button variant="outline" size="sm" href={albumsHref(null)}>Show all albums</Button>
 		</div>
-	{/each}
-</div>
+		{#if !songs}
+			<LoadedSongList songs={null} failed={librarySongs.failed} onRetry={load} emptyText="" />
+		{:else if albums.length === 0 && looseSongs.length === 0}
+			<EmptyText>There are no songs or albums with {person.name} yet.</EmptyText>
+		{:else}
+			<AlbumGrid {albums} {filter} {defaultThumbnail} {onUpload} />
+			{#if looseSongs.length > 0}
+				<h2 class="font-semibold">Songs without an album</h2>
+				{#key person.id}
+					<LoadedSongList songs={looseSongs} failed={false} onRetry={load} emptyText="" />
+				{/key}
+			{/if}
+		{/if}
+	{:else}
+		{@render gone(view.filter.type, everyone)}
+	{/if}
+{:else}
+	<div class="items-left flex flex-row gap-4">
+		<Button onclick={() => (creatingAlbum = true)} aria-label="Create album">+</Button>
+	</div>
+	{#if creatingAlbum}
+		<CreateAlbumCard bind:open={creatingAlbum} album={null} />
+	{/if}
+	<div class="mt-4">
+		{#if data.albums.length === 0}
+			<EmptyText>No albums yet.</EmptyText>
+		{:else}
+			<AlbumGrid albums={data.albums} {defaultThumbnail} {onUpload} />
+		{/if}
+	</div>
+{/if}

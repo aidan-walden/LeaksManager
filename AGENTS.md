@@ -155,6 +155,8 @@ To add a migration, create matching `00000N_name.up.sql` and `00000N_name.down.s
 
 - Svelte 5 (runes), SvelteKit with `adapter-static`, SSR disabled under `svelte/src/routes/`.
 - Routing is tab-based under `routes/[tab]/`; entity views live in `lib/components/inner-view/`.
+- What the Albums view is filtered to is in the query (`/albums/?artist=3&album=5`, `lib/features/library/library-view.ts`). Don't make it a route of its own: that mounts `inner-view.svelte` again, which loses the running imports and downloads.
+- `page.data.songs` is only the first page. A view that needs all songs takes them from `LibrarySongs`, which loads them again after each change.
 - Components read loaded entities from `page.data` (`$app/state`), typed as `InitialData` in `app.d.ts`; `lib/stores/sync.svelte.ts` tracks Apple Music sync state.
 - UI uses shadcn-svelte-extras (jsrepo) + Tailwind v4. Prefer an existing component from `@ieedan/shadcn-svelte-extras` via jsrepo before hand-writing a new one.
 

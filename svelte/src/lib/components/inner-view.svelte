@@ -6,8 +6,10 @@
 	import CatalogTab from './inner-view/catalog-tab.svelte';
 	import { onMount } from 'svelte';
 	import { Events } from '@wailsio/runtime';
-	import { invalidateAll } from '$app/navigation';
+	import { afterNavigate, invalidateAll } from '$app/navigation';
 	import { CatalogController } from '$lib/features/catalog/catalog-controller.svelte';
+	import { LibrarySongs } from '$lib/features/library/library-songs.svelte';
+	import { Trail } from '$lib/features/library/trail';
 	import { SongImportController } from '$lib/features/song-import/song-import-controller.svelte';
 	import { getAppServicesContext } from '$lib/contexts/app-services';
 	import ArtistMappingDialog from '$lib/components/artist-mapping-dialog.svelte';
@@ -27,6 +29,16 @@
 		ipcActions
 	});
 	const catalog = new CatalogController({ onLibraryChange: () => invalidateAll(), ipcActions });
+
+	const librarySongs = new LibrarySongs(ipcActions);
+	const trail = new Trail();
+	afterNavigate((navigation) => trail.follow(navigation));
+
+	function goBackTo(href: string): boolean {
+		const steps = trail.stepsBackTo(href);
+		if (steps > 0) history.go(-steps);
+		return steps > 0;
+	}
 
 	const upgrades = new UpgradesController({
 		onLibraryChange: () => invalidateAll(),
@@ -60,8 +72,10 @@
 	/>
 {:else if tab === 'albums'}
 	<AlbumsTab
-		albums={data.albums}
+		{data}
+		{librarySongs}
 		{defaultThumbnail}
+		{goBackTo}
 		onUpload={async (files, albumId) => {
 			await songImport.handleUpload(files, albumId);
 		}}

@@ -1,7 +1,8 @@
 <script lang="ts" generics="T extends { id: number; name: string }">
-	import { AspectRatio } from '$lib/components/ui/aspect-ratio/index.js';
 	import { Button } from '$lib/components/ui/button/index.js';
+	import EmptyText from '$lib/components/shared/empty-text.svelte';
 	import EntityActionsMenu from '$lib/components/shared/entity-actions-menu.svelte';
+	import EntityCard from '$lib/components/shared/entity-card.svelte';
 	import type { Component } from 'svelte';
 
 	let {
@@ -10,6 +11,7 @@
 		defaultThumbnail = '/images/default-album.png',
 		createCardComponent: CreateCardComponent,
 		resolveImage,
+		resolveHref,
 		onEdit,
 		onDelete
 	}: {
@@ -18,6 +20,7 @@
 		defaultThumbnail?: string;
 		createCardComponent: Component<any>;
 		resolveImage?: (entity: T) => string | null | undefined;
+		resolveHref: (entity: T) => string;
 		onEdit: (entity: T) => void;
 		onDelete: (id: number) => void;
 	} = $props();
@@ -33,7 +36,7 @@
 </script>
 
 <div class="items-left flex flex-row gap-4">
-	<Button onclick={() => (creatingEntity = true)}>+</Button>
+	<Button onclick={() => (creatingEntity = true)} aria-label={`Create ${entityType}`}>+</Button>
 </div>
 
 {#if creatingEntity}
@@ -42,18 +45,17 @@
 
 <div class="mt-4 flex flex-row flex-wrap gap-4">
 	{#each data as entity (entity.id)}
-		<div class="mb-4 flex w-[256px] flex-col gap-2 rounded border p-4">
-			<AspectRatio ratio={1 / 1} class="bg-muted">
-				<img src={getEntityImage(entity)} alt={entity.name} class="rounded-md object-cover" />
-			</AspectRatio>
-			<div class="flex flex-row justify-between">
-				<p class="mt-2 block text-sm font-medium">{entity.name}</p>
+		<EntityCard name={entity.name} href={resolveHref(entity)} image={getEntityImage(entity)}>
+			{#snippet menu()}
 				<EntityActionsMenu
 					label={`${entityType} Actions`}
+					name={entity.name}
 					onEdit={() => onEdit(entity)}
 					onDelete={() => onDelete(entity.id)}
 				/>
-			</div>
-		</div>
+			{/snippet}
+		</EntityCard>
+	{:else}
+		<div class="flex-1"><EmptyText>No {entityType}s yet.</EmptyText></div>
 	{/each}
 </div>
