@@ -115,7 +115,7 @@ func (c *Catalog) Sources(ctx context.Context) ([]models.CatalogSource, error) {
 
 // Preview reads what a sheet is called, so the user can check it before adding it.
 func (c *Catalog) Preview(ctx context.Context, sheetURL string) (models.CatalogPreview, error) {
-	spreadsheetID, _, err := parseSheetURL(sheetURL)
+	spreadsheetID, _, err := parseSourceURL(sheetURL)
 	var book workbook
 	if err == nil {
 		book, err = c.fetchWorkbook(ctx, spreadsheetID)
@@ -123,7 +123,7 @@ func (c *Catalog) Preview(ctx context.Context, sheetURL string) (models.CatalogP
 	if err != nil {
 		return models.CatalogPreview{Problem: asProblem(err)}, ctx.Err()
 	}
-	return models.CatalogPreview{Title: book.title, MainArtist: guessArtist(book.title), TabCount: len(book.tabs)}, nil
+	return models.CatalogPreview{Title: book.title, MainArtist: cmp.Or(book.artist, guessArtist(book.title)), TabCount: len(book.tabs)}, nil
 }
 
 // Add stores a sheet and fetches the tab that the link points to, or else the first one.
@@ -132,7 +132,7 @@ func (c *Catalog) Add(ctx context.Context, sheetURL, mainArtist string) (models.
 	fail := func(err error) (models.CatalogSourceResult, error) {
 		return models.CatalogSourceResult{Problem: asProblem(err)}, ctx.Err()
 	}
-	spreadsheetID, gid, err := parseSheetURL(sheetURL)
+	spreadsheetID, gid, err := parseSourceURL(sheetURL)
 	if err != nil {
 		return fail(err)
 	}

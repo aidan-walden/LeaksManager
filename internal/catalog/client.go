@@ -1,9 +1,11 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/image/webp"
 
 	"leaks-manager/internal/models"
 )
@@ -171,18 +175,28 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 
 const sheetsRoot = "https://docs.google.com/spreadsheets/d/"
 
-var sheetPath = regexp.MustCompile(`^/spreadsheets/(?:u/\d+/)?d/([A-Za-z0-9_-]{20,100})(?:/|$)`)
-
-// parseSheetURL reads the ID of a sheet, and of the tab if the link names one.
-func parseSheetURL(raw string) (spreadsheetID, gid string, err error) {
+// parseSourceURL reads which source a link leads to: a sheet, or the Juice WRLD API. gid is
+// the tab to show first, if the link names one.
+func parseSourceURL(raw string) (sourceID, gid string, err error) {
 	raw = strings.TrimSpace(raw)
 	if !strings.Contains(raw, "://") {
 		raw = "https://" + raw
 	}
 	u, err := url.Parse(raw)
+	if err == nil && isJuiceURL(u) {
+		return juiceWRLDID, juiceFirstTab, nil // every page stands for the whole database
+	}
+	return parseSheetURL(raw)
+}
+
+var sheetPath = regexp.MustCompile(`^/spreadsheets/(?:u/\d+/)?d/([A-Za-z0-9_-]{20,100})(?:/|$)`)
+
+// parseSheetURL reads the ID of a sheet, and of the tab if the link names one.
+func parseSheetURL(raw string) (spreadsheetID, gid string, err error) {
+	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() != "docs.google.com" {
 		return "", "", &problemError{kind: models.CatalogInvalid,
-			message: "That is not a Google Sheets link. It should start with https://docs.google.com/spreadsheets/."}
+			message: "This link is not supported. Use one that starts with https://docs.google.com/spreadsheets/, or " + juiceSite + "."}
 	}
 	if strings.HasPrefix(u.Path, "/spreadsheets/d/e/") {
 		return "", "", &problemError{kind: models.CatalogInvalid,
@@ -205,6 +219,9 @@ func parseSheetURL(raw string) (spreadsheetID, gid string, err error) {
 var gidPattern = regexp.MustCompile(`^\d{1,20}$`)
 
 func (c *Catalog) fetchWorkbook(ctx context.Context, spreadsheetID string) (workbook, error) {
+	if spreadsheetID == juiceWRLDID {
+		return c.fetchJuiceWorkbook(ctx)
+	}
 	var book workbook
 	err := c.fetchSheetPage(ctx, sheetsRoot+spreadsheetID+"/htmlview", func(r io.Reader) (err error) {
 		page, err := readLimited(r, maxPageBytes)
@@ -218,6 +235,9 @@ func (c *Catalog) fetchWorkbook(ctx context.Context, spreadsheetID string) (work
 }
 
 func (c *Catalog) fetchTab(ctx context.Context, spreadsheetID, gid string) (tab, error) {
+	if spreadsheetID == juiceWRLDID {
+		return c.fetchJuiceTab(ctx, gid)
+	}
 	var t tab
 	err := c.fetchSheetPage(ctx, sheetsRoot+spreadsheetID+"/htmlview/sheet?headers=true&gid="+url.QueryEscape(gid),
 		func(r io.Reader) (err error) {
@@ -280,11 +300,18 @@ func (c *Catalog) fetchArtwork(ctx context.Context, imageURL string) (data []byt
 	if err != nil {
 		return nil, "", err
 	}
+	if isJuiceURL(u) {
+		return c.fetchImage(ctx, imageURL)
+	}
 	if u.Hostname() != "docs.google.com" && !strings.HasSuffix(u.Hostname(), ".googleusercontent.com") {
 		return nil, "", errors.New("the image isn't on Google's servers")
 	}
 	// The page asks for a thumbnail. This asks for up to 1200 pixels.
-	res, err := c.request(ctx, http.MethodGet, imageSize.ReplaceAllString(imageURL, "")+"=s1200", nil)
+	return c.fetchImage(ctx, imageSize.ReplaceAllString(imageURL, "")+"=s1200")
+}
+
+func (c *Catalog) fetchImage(ctx context.Context, imageURL string) (data []byte, ext string, err error) {
+	res, err := c.request(ctx, http.MethodGet, imageURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -300,7 +327,29 @@ func (c *Catalog) fetchArtwork(ctx context.Context, imageURL string) (data []byt
 		return data, ".jpg", nil
 	case "image/png":
 		return data, ".png", nil
+	case "image/webp":
+		data, err = webpToJPEG(data)
+		return data, ".jpg", err
 	default: // audio tags can only hold these two
 		return nil, "", fmt.Errorf("unsupported image type %s", mime)
 	}
+}
+
+// webpToJPEG is for artwork, which audio tags can't hold as WebP.
+func webpToJPEG(data []byte) ([]byte, error) {
+	const maxPixels = 24 << 20 // a small file can claim to be huge
+	size, err := webp.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if int64(size.Width)*int64(size.Height) > maxPixels {
+		return nil, errors.New("the image is too large")
+	}
+	img, err := webp.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	err = jpeg.Encode(&out, img, &jpeg.Options{Quality: 92})
+	return out.Bytes(), err
 }

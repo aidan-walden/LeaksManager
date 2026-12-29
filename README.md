@@ -16,7 +16,7 @@ Desktop app for managing music leaks and supporting metadata.
 - Artwork handling with album-to-song inheritance
 - Optional Apple Music sync: through the Music app on macOS, or by uploading to your iCloud Music Library on any platform (unofficial, needs a subscription)
 - Optional sync from your iCloud Music Library: downloads the songs that you uploaded yourself, and follows later edits and deletions
-- Catalog: browse the songs that a Google Sheets tracker lists, and download them into your library with the metadata from the sheet
+- Catalog: browse the songs that a Google Sheets tracker or the [Juice WRLD API](https://juicewrldapi.com/) lists, and download them into your library with the metadata from there
 - Upgrades: finds better files in your sheets for songs you already have, compares how they sound, and replaces only the audio
 
 ## Requirements
@@ -94,7 +94,7 @@ Tags can be written to MP3, M4A, FLAC, and OGG files.
 │   ├── applemusic/            # Apple Music sync
 │   ├── audio/                 # decodes and compares songs, for upgrades
 │   ├── audiofile/             # recognizes downloaded audio files
-│   ├── catalog/               # songs from Google Sheets trackers
+│   ├── catalog/               # songs from Google Sheets trackers and the Juice WRLD API
 │   ├── db/                    # SQLite connection and migrations
 │   ├── grandslam/             # the part of the Apple sign-in that accepts security keys
 │   ├── icloud/                # Apple sign-in, and access to the iCloud Music Library

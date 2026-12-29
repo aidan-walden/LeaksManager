@@ -46,7 +46,7 @@ func (netFailure) Error() string   { return "no route to host" }
 func (netFailure) Timeout() bool   { return false }
 func (netFailure) Temporary() bool { return false }
 
-// web is a fake internet, by URL without its query.
+// web is a fake internet, by URL. The query only counts for the Juice WRLD API.
 type web struct {
 	mu       sync.Mutex
 	replies  map[string]reply
@@ -62,7 +62,9 @@ func (w *web) set(url string, r reply) {
 func (w *web) RoundTrip(req *http.Request) (*http.Response, error) {
 	u := *req.URL
 	query := u.Query()
-	u.RawQuery = ""
+	if u.Host != juiceWRLDID {
+		u.RawQuery = ""
+	}
 	key := u.String()
 	if gid := query.Get("gid"); gid != "" {
 		key += "?gid=" + gid
@@ -1080,7 +1082,7 @@ func TestParseSheetURL(t *testing.T) {
 		sheetsRoot + sheetID + "/edit#gid=42":                                 {sheetID, "42"},
 		sheetsRoot + sheetID + "/edit?gid=1%26x":                              {sheetID, ""},
 	} {
-		id, gid, err := parseSheetURL(in)
+		id, gid, err := parseSourceURL(in)
 		equal(t, in, []any{[2]string{id, gid}, err}, []any{want, nil})
 	}
 }

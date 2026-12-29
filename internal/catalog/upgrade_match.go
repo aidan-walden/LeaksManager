@@ -90,7 +90,8 @@ func versionKey(versions []string) string {
 
 // typeVersions are the types that make a song another version, although its title may not say so.
 var typeVersions = map[string]string{"demo": "demo", "altmix": "altmix", "alt": "alt", "remix": "remix", "reftrack": "ref", "reference": "ref",
-	"referencetrack": "ref", "og": "og", "ogfile": "og", "instrumental": "instrumental", "beat": "beat", "acapella": "acapella", "live": "live", "cover": "cover"}
+	"referencetrack": "ref", "og": "og", "ogfile": "og", "instrumental": "instrumental", "beat": "beat", "acapella": "acapella", "live": "live", "cover": "cover",
+	"originaldemotrack": "demo", "originalsolodemotrack": "demo", "alternatedemotrack": "demo"}
 
 func newEntry(s song, from source) entry {
 	e := entry{song: s, source: from}
@@ -107,6 +108,9 @@ func newEntry(s song, from source) entry {
 		}
 		if id.version == "" && nameKey(s.Availability) == "beatonly" {
 			id.version = "beatonly"
+		}
+		if s.Edit {
+			id.version += "+edit"
 		}
 		if !slices.Contains(e.names, id) {
 			e.names = append(e.names, id)
@@ -160,8 +164,8 @@ func indexEntries(all []entry) entryIndex {
 
 // linkID is the same for all ways to write a link to a file.
 func linkID(link string) string {
-	if h, id, ok := findHost(link); ok {
-		return h.names[0] + "/" + id
+	if d, id, ok := findDownloader(link); ok {
+		return d.Host() + "/" + id
 	}
 	return link
 }
@@ -274,7 +278,7 @@ func (s song) fullness() fullness {
 // audio.Info.Bitrate, or 0 for words that promise nothing.
 func (s song) claimedBitrate() int {
 	switch key := nameKey(s.Quality); {
-	case strings.Contains(key, "lossless"), key == "flac", key == "wav":
+	case strings.Contains(key, "lossless"), key == "flac", key == "wav", key == "aiff":
 		return audio.Info{Lossless: true}.Bitrate()
 	case strings.HasPrefix(key, "cdquality"), key == "cdq", key == "cd":
 		return 320
