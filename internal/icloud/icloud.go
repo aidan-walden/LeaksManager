@@ -275,6 +275,7 @@ func newUpload(song Song) (cloudlibrary.UploadRequest, error) {
 	if tags.Cover != nil {
 		req.Artwork = tags.Cover.Data
 	}
+	describeMP3(&req, song.Path)
 	return req, nil
 }
 

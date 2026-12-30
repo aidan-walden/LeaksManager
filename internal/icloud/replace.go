@@ -163,6 +163,7 @@ func (l *Library) UploadNewVersion(ctx context.Context, v NewVersion) (models.IC
 	if v.Edit == nil && v.Full.TrackTotal > 0 {
 		req.Metadata.TrackCount = v.Full.TrackTotal
 	}
+	describeMP3(&req, v.Path)
 	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
 	defer cancel()
 	l.listed = time.Time{}

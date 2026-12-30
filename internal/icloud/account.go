@@ -34,6 +34,7 @@ var knownErrors = []struct{ err, shown error }{
 	{amcore.ErrDeviceLimitReached, errors.New("this Apple account has reached its device limit")},
 	{amcore.ErrSubscriptionInactive, errors.New("this Apple account has no active Apple Music subscription")},
 	{context.DeadlineExceeded, errors.New("the connection timed out")},
+	{ErrFormat, ErrFormat},
 }
 
 // Account is the Apple account that songs are uploaded to. The SDK keeps its session in dir

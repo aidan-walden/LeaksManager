@@ -122,6 +122,7 @@ func TestWhetherAnUploadCertainlyFailed(t *testing.T) {
 // reusingStore answers an announcement with the number 7, and then fails.
 type reusingStore struct {
 	uploadStore
+	courier         string // the answer to what to do next, or "" for an error
 	deleted, edited int
 }
 
@@ -144,6 +145,8 @@ func (s *reusingStore) RequestWithOptions(ctx context.Context, session *account.
 		reply = `<key>session-id</key><string>1</string><key>download-requests-url</key><string>https://p1.itunes.apple.com/courier</string><key>additional-fields-url</key><string>https://p1.itunes.apple.com/fields</string>`
 	case strings.HasSuffix(url, "/fields"):
 		reply = `<key>tracks</key><array><dict><key>cloud-id</key><integer>7</integer></dict></array>`
+	case strings.HasSuffix(url, "/courier") && s.courier != "":
+		reply = s.courier
 	case strings.HasSuffix(url, "/courier"):
 		return 0, nil, nil, errors.New("reset")
 	default:
@@ -174,5 +177,27 @@ func TestAFailedUploadDeletesNoEarlierTrack(t *testing.T) {
 				t.Errorf("%v (%+v), deleted %d, edited %d", err, failure, store.deleted, store.edited)
 			}
 		})
+	}
+}
+
+// Apple lists an MP3 as AAC if it asked for that and got the MP3, and an iPhone doesn't play it then.
+func TestAnMP3IsNeverSentAsAAC(t *testing.T) {
+	store := &reusingStore{uploadStore: uploadStore{fail: "nothing"}, courier: `<key>payload</key><array><dict><key>cloud-id</key><integer>7</integer>
+		<key>actions</key><array><dict><key>action</key><string>prepare-track</string><key>assets</key><dict><key>audio</key><dict>
+		<key>upload-type</key><string>transcode</string><key>codec</key><string>aac</string><key>bit-rate</key><integer>256</integer>
+		</dict></dict></dict></array></dict></array>`}
+	cloud, err := newWatchedCloud(store, &account.StoreSession{Storefront: "143441-1,31", Cookies: &account.CookieJar{}},
+		cloudlibrary.WithSleepFunc(func(context.Context, time.Duration) error { return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := newUpload(newSong("clip.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cloud.Upload((&Library{}).keepListed(t.Context(), true), req)
+	failure, ok := errors.AsType[*UploadFailure](uploadError(err))
+	if !ok || !errors.Is(failure, ErrFormat) || failure.CloudID != 0 || store.deleted != 1 {
+		t.Errorf("%v (%+v), deleted %d", err, failure, store.deleted)
 	}
 }

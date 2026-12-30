@@ -10,6 +10,8 @@ import (
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/account"
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
+
+	"leaks-manager/internal/metadata"
 )
 
 // An upload announces the song, and from then on Apple may have it, whatever else goes wrong. The
@@ -18,6 +20,28 @@ import (
 // courierRounds is how often an upload asks Apple what to do next. The SDK's 30 can be over before Apple
 // is done with a song.
 const courierRounds = 150
+
+// How Apple lists the MP3s that its own Music app uploaded.
+const (
+	codecMPEG  = 0x6d706567 // "mpeg"
+	mpegLayer3 = 3
+)
+
+// describeMP3 says what an MP3 is. The SDK's own name for the codec means nothing to Apple, which then
+// asks for the song as AAC. The SDK sends the MP3 anyway, and Apple lists that as AAC: it plays on the
+// web, but not on an iPhone. If Apple still asks for AAC, the upload fails with ErrFormat.
+func describeMP3(req *cloudlibrary.UploadRequest, path string) {
+	if bytes.HasPrefix(req.Audio, []byte("fLaC")) || len(req.Audio) >= 8 && string(req.Audio[4:8]) == "ftyp" {
+		return
+	}
+	p, err := metadata.ReadProperties(path)
+	if err == nil && p.Codec != "MP3" {
+		return
+	}
+	m := &req.Metadata
+	m.AudioCodec, m.AudioCodecSub, m.SampleRate, m.BitRateKbps = codecMPEG, mpegLayer3, p.SampleRate, p.Kbps
+	req.Transcode = func(context.Context, cloudlibrary.TranscodeRequest) ([]byte, error) { return nil, ErrFormat }
+}
 
 // UploadFailure says what is left of an upload that certainly failed.
 type UploadFailure struct {
