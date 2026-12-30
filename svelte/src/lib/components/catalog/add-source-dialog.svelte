@@ -58,9 +58,10 @@
 >
 	<Dialog.Content>
 		<Dialog.Header>
-			<Dialog.Title>Add a sheet</Dialog.Title>
+			<Dialog.Title>Add a source</Dialog.Title>
 			<Dialog.Description>
-				Paste the link of a Google Sheets tracker. Anyone with the link must be able to view it.
+				Paste the link of a Google Sheets tracker that anyone with the link can view, or
+				https://juicewrldapi.com/ for the Juice WRLD API.
 			</Dialog.Description>
 		</Dialog.Header>
 		<form id="add-sheet-form" class="flex flex-col gap-4" onsubmit={submit}>
@@ -87,7 +88,7 @@
 					<Label for="main-artist">Main artist</Label>
 					<Input id="main-artist" bind:value={mainArtist} disabled={loading} />
 					<p class="text-xs text-muted-foreground">
-						Songs whose entry names no lead artist get this one. Leave it empty if the sheet covers
+						Songs whose entry names no lead artist get this one. Leave it empty if the source covers
 						several artists.
 					</p>
 				</div>
@@ -100,7 +101,7 @@
 			<Button variant="outline" onclick={onClose}>Cancel</Button>
 			<Button type="submit" form="add-sheet-form" disabled={loading || url.trim() === ''}>
 				{#if preview}
-					{loading ? 'Reading the sheet...' : 'Add'}
+					{loading ? 'Reading the songs...' : 'Add'}
 				{:else}
 					{loading ? 'Checking...' : 'Continue'}
 				{/if}

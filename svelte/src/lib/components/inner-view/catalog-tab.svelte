@@ -94,9 +94,9 @@
 		<div class="flex justify-end">{@render openUpgrades()}</div>
 	{/if}
 	{@render message(
-		'Browse new music from a Google Sheet',
-		'Add the link of a tracker to see its albums and songs here, and download them straight into your library.',
-		'Add a sheet',
+		'Browse new music from a tracker',
+		'Add a Google Sheets tracker or the Juice WRLD API to see its albums and songs here, and download them straight into your library.',
+		'Add a source',
 		() => (dialog = 'add')
 	)}
 {:else}
@@ -106,7 +106,7 @@
 			value={String(source.id)}
 			onValueChange={(id) => catalog.selectSource(Number(id))}
 		>
-			<Select.Trigger class="max-w-80" aria-label="Sheet">
+			<Select.Trigger class="max-w-80" aria-label="Source">
 				<span class="truncate">{source.title}</span>
 			</Select.Trigger>
 			<Select.Content>
@@ -116,7 +116,7 @@
 			</Select.Content>
 		</Select.Root>
 		<Select.Root type="single" value={tab.gid} onValueChange={(gid) => catalog.selectTab(gid)}>
-			<Select.Trigger class="max-w-60" aria-label="Tab of the sheet">
+			<Select.Trigger class="max-w-60" aria-label="Tab of the source">
 				<span class="truncate">{tab.name}</span>
 			</Select.Trigger>
 			<Select.Content>
@@ -139,12 +139,12 @@
 		{/if}
 		<div class="ml-auto flex items-center gap-2">
 			{@render openUpgrades()}
-			<Button variant="outline" onclick={() => (dialog = 'add')}>Add a sheet</Button>
+			<Button variant="outline" onclick={() => (dialog = 'add')}>Add a source</Button>
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger>
 					{#snippet child({ props })}
 						<Button {...props} variant="ghost" size="icon">
-							<span class="sr-only">Sheet menu</span>
+							<span class="sr-only">Source menu</span>
 							<EllipsisIcon />
 						</Button>
 					{/snippet}
@@ -155,12 +155,12 @@
 					</DropdownMenu.Item>
 					<DropdownMenu.Item>
 						{#snippet child({ props })}
-							<a {...props} href={source.url} target="_blank">Open sheet in browser</a>
+							<a {...props} href={source.url} target="_blank">Open in browser</a>
 						{/snippet}
 					</DropdownMenu.Item>
 					<DropdownMenu.Separator />
 					<DropdownMenu.Item variant="destructive" onclick={() => (confirmingRemoval = true)}>
-						Remove sheet
+						Remove source
 					</DropdownMenu.Item>
 				</DropdownMenu.Content>
 			</DropdownMenu.Root>
@@ -217,7 +217,7 @@
 	<ConfirmDialog
 		bind:open={confirmingRemoval}
 		title={`Remove “${source.title}”?`}
-		description="This removes the sheet from the catalog. Songs you downloaded from it stay in your library."
+		description="This removes the source from the catalog. Songs you downloaded from it stay in your library."
 		confirmLabel="Remove"
 		onConfirm={() => catalog.removeSource(source.id)}
 	/>

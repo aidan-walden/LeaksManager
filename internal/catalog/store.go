@@ -68,7 +68,7 @@ func (c *Catalog) tabs(ctx context.Context, sourceID int64) ([]models.CatalogTab
 func (c *Catalog) view(ctx context.Context, s source) (models.CatalogSource, error) {
 	tabs, err := c.tabs(ctx, s.id)
 	return models.CatalogSource{ID: s.id, Title: s.title, MainArtist: s.mainArtist,
-		URL: sheetsRoot + s.spreadsheetID + "/edit", Tabs: tabs}, err
+		URL: sourceURL(s.spreadsheetID), Tabs: tabs}, err
 }
 
 // saveWorkbook updates a sheet's title and its list of tabs. Tabs that still exist keep

@@ -3,7 +3,7 @@
 //
 // A sheet's owner can turn off downloads, which also blocks the export formats, so the
 // parser reads the web page that anyone with the link can see. Sheets and files are
-// untrusted: see client.go for the rules on connections and hosts.go for those on files.
+// untrusted: see client.go for the rules on connections and downloader.go for those on files.
 package catalog
 
 import (
@@ -23,8 +23,9 @@ import (
 
 // workbook is what the overview page says about a sheet.
 type workbook struct {
-	title string
-	tabs  []workbookTab
+	title  string
+	artist string // the main artist, if the source names one
+	tabs   []workbookTab
 }
 
 type workbookTab struct{ gid, name string }
@@ -132,6 +133,9 @@ type song struct {
 	Availability string   `json:"availability,omitempty"`
 	Quality      string   `json:"quality,omitempty"`
 	Links        []string `json:"links,omitempty"`
+	// Edit is true for a file that isn't the song itself, such as a fan's remaster or an
+	// instrumental, although its name may not say so. It is never an upgrade for the song.
+	Edit bool `json:"edit,omitempty"`
 }
 
 // artists returns who performs the song, or nothing if the sheet doesn't know.

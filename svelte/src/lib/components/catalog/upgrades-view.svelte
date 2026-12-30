@@ -106,7 +106,7 @@
 		<div class="flex items-center gap-4">
 			<p class="flex-1 text-muted-foreground">
 				{#if !hasSheets}
-					To look for upgrades, add a sheet to the catalog first.
+					To look for upgrades, add a source to the catalog first.
 				{:else if check && (check.finished || check.chosen > 0)}
 					{describeResult(check, list.length)}
 				{:else}

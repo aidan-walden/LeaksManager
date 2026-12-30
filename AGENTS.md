@@ -59,7 +59,7 @@ JSON contract (`internal/models/models.go`): a nullable output is a pointer with
 - `internal/mp4box/` walks through an MP4 file's boxes. Use it instead of a parser that builds an object for every box.
 - `internal/grandslam/` signs in to Apple's GrandSlam service and trades a confirmed security key for a token that the SDK takes as the password. It links to one unexported SDK function; `TestProvisionOptionsMatchTheSDK` guards it when the SDK is updated. `grandslamtest` is a fake Apple for tests: never test with a real account.
 - `internal/securitykey/` gets a signature from a FIDO2 key, over USB or through `webauthn.dll` on Windows.
-- `internal/catalog/` reads Google Sheets trackers, caches them, and downloads their songs. Sheets and downloads are untrusted: make every request through `request` in `client.go`, which refuses private addresses. It never writes library tables itself.
+- `internal/catalog/` reads Google Sheets trackers and the Juice WRLD API, caches them, and downloads their songs. Sheets, API answers and downloads are untrusted: make every request through `request` in `client.go`, which refuses private addresses. It never writes library tables itself.
 - `internal/storage/` finds the data folder and guards upload paths. Any path from the renderer must go through `UploadsFilePath`.
 - `internal/db/` opens SQLite and runs migrations.
 
@@ -84,7 +84,8 @@ Tags can be written to MP3, M4A, FLAC, and OGG.
 - **Every catalog album maps to a local album**, which the user chooses once. `StartCatalogDownloads` starts nothing while an album in the batch has no choice. Deleting the local album deletes the choice, so the user is asked again.
 - "Create New" is only a choice until the first download succeeds. `ImportDownload` looks up the choice and creates the album, artists, producers and song in one transaction, so a failed import leaves nothing behind.
 - Mappings and download records use the spreadsheet's ID and keys made from names, never row IDs, so they survive a refresh.
-- To support another file host, add it to `hosts.go`. Only use a host's ordinary public download. Anything that needs a login or captcha opens in the browser.
+- **The Juice WRLD API is a source like a sheet** (`juicewrld.go`). It is read into the same `tab`, so only the fetch differs. Its ID in the `spreadsheet_id` columns is `juicewrldapi.com`, and its tabs are the API's categories and the channels of its file browser (`juicewrld_files.go`). Of a file, only the path is known: it is keyed by that, and `song.Edit` marks what isn't the song itself (instrumentals, fans' edits), so that it is never an upgrade. Any link to its site adds the whole database. A song is on its album or else in its era, and one from an era such as "Mainstream releases grouping" is a single. The API's own IDs aren't used, and a list shorter than its `count` is an error. `bitrate` describes the known originals and not the file, so it is a note and never the quality.
+- **Every file host is a `Downloader`** (`downloader.go`). To support another one, embed `baseDownloader` in `hosts.go`, override only what differs, and add it to `downloaders`. The transfer with its limits is shared by all, so never write another one. Only use a host's ordinary public download. Anything that needs a login or captcha opens in the browser.
 - Go reports download progress with the `catalog-downloads` event. Events and `GetCatalogDownloads` can arrive out of order, so the renderer compares revisions.
 
 ## iCloud Sync
