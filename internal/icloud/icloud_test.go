@@ -93,6 +93,12 @@ func TestPushUploadsNewSongs(t *testing.T) {
 		m.DurationMS = 0
 		want := cloudlibrary.UploadMetadata{Title: "Leak", Artist: "A, B", AlbumArtist: "A", Album: "Album",
 			Genre: "Rap", Composer: "P", Year: 2020, TrackNumber: 2, TrackCount: 9, Filename: file}
+		if file == "clip.mp3" {
+			if m.SampleRate < 8000 || m.BitRateKbps < 8 {
+				t.Errorf("sample rate = %d, bitrate = %d", m.SampleRate, m.BitRateKbps)
+			}
+			want.AudioCodec, want.AudioCodecSub, want.SampleRate, want.BitRateKbps = codecMPEG, mpegLayer3, m.SampleRate, m.BitRateKbps
+		}
 		if m != want {
 			t.Errorf("%s: metadata = %+v", file, m)
 		}
